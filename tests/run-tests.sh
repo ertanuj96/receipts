@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# receipts test suite — runs against a throwaway RECEIPTS_HOME, never your real one.
+#
+#   ./tests/run-tests.sh
+#
+# Covers: required-evidence gate, log/search/list/thread, resume, import,
+# secret redaction (asserts the secret is NOT on disk), tool add/run, the Stop
+# gate in both observe and enforce mode, and a full team sync round-trip against
+# a local bare repo (no network needed).
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI="$HERE/bin/receipts"
+TMP="$(mktemp -d -t receiptstests.XXXXXX)"
+export RECEIPTS_HOME="$TMP/home"
+export RECEIPTS_SESSION="testsession"
+export RECEIPTS_AUTHOR="Test Runner"
+unset RECEIPTS_ENFORCE RECEIPTS_NO_REDACT
+
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); printf '  \033[32mok\033[0m   %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; [ -n "${2:-}" ] && printf '         %s\n' "$2"; }
+check(){ if [ "$1" = "0" ]; then ok "$2"; else bad "$2" "${3:-}"; fi; }
+
+# -F matters: an assertion like "- [PASS]" is a FIXED string, not a regex.
+# As a BRE, [PASS] is a character class and silently matches the wrong thing.
+contains() { printf '%s' "$1" | grep -qF -- "$2"; }
+
+printf '\n== receipts test suite ==\n'
+printf 'bash %s · home %s\n\n' "${BASH_VERSION%%(*}" "$RECEIPTS_HOME"
+
+# ----------------------------------------------------------------- evidence gate
+printf -- '-- the evidence gate\n'
+out="$("$CLI" log --thread t1 --approach a --outcome fail 2>&1)"; rc=$?
+[ "$rc" = "2" ] && contains "$out" "evidence is required"; check $? "log without --evidence exits 2"
+
+out="$("$CLI" log --thread t1 --approach a --outcome maybe --evidence e 2>&1)"; rc=$?
+[ "$rc" = "2" ]; check $? "log rejects an outcome that is not pass/fail"
+
+out="$("$CLI" tool add "$CLI" --name x 2>&1)"; rc=$?
+[ "$rc" = "2" ] && contains "$out" "returned is required"; check $? "tool add without --returned exits 2"
+
+# ------------------------------------------------------------------ log + query
+printf -- '\n-- log, search, list, thread\n'
+"$CLI" log --thread db-pool --approach "pool size 64" --outcome fail \
+  --evidence "p99 1.9s -> 3.4s, 12% timeouts" --tags perf >/dev/null 2>&1
+check $? "log writes a FAIL row"
+
+"$CLI" log --thread db-pool --approach "stmt cache 512" --outcome pass \
+  --evidence "p99 -> 1.1s, 0 timeouts 2h" >/dev/null 2>&1
+check $? "log writes a PASS row"
+
+out="$("$CLI" search "pool size" 2>&1)"
+contains "$out" "You already tried this"; check $? "search reports a prior attempt in the README's words"
+contains "$out" "12% timeouts";          check $? "search shows the evidence"
+
+out="$("$CLI" search "nothing-like-this-exists" 2>&1)"
+contains "$out" "new ground"; check $? "search miss says it is new ground"
+
+out="$("$CLI" list 2>&1)"
+contains "$out" "pass:1" && contains "$out" "fail:1"; check $? "list counts pass and fail"
+
+out="$("$CLI" thread db-pool --section "Attempts" 2>&1)"
+contains "$out" "Attempts (ledger)" && ! contains "$out" "## Scope"
+check $? "thread --section returns only that section"
+
+out="$("$CLI" thread db-pool 2>&1)"
+contains "$out" "by: Test Runner"; check $? "rows carry an author"
+
+# ----------------------------------------------------------------------- resume
+printf -- '\n-- resume\n'
+out="$("$CLI" resume 2>&1)"
+contains "$out" "resuming thread: db-pool"; check $? "resume picks the active thread"
+contains "$out" "last attempts"; check $? "resume shows recent attempts"
+
+out="$("$CLI" resume no-such-thread 2>&1)"; rc=$?
+[ "$rc" = "2" ]; check $? "resume on a missing thread exits 2"
+
+# -------------------------------------------------------------------- redaction
+printf -- '\n-- secret redaction (the important one)\n'
+SECRET="ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+URI="mongodb://admin:SuperSecret123@db.internal:27017/orders"
+JWT="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+"$CLI" log --thread leaky --approach "connect with $URI" --outcome fail \
+  --evidence "auth failed, token $SECRET, jwt $JWT" >/dev/null 2>&1
+
+if grep -rq "$SECRET" "$RECEIPTS_HOME" 2>/dev/null; then
+  bad "github token never reaches disk" "found $SECRET in $RECEIPTS_HOME"
+else ok "github token never reaches disk"; fi
+
+if grep -rq "SuperSecret123" "$RECEIPTS_HOME" 2>/dev/null; then
+  bad "credentialed URI password never reaches disk" "found SuperSecret123"
+else ok "credentialed URI password never reaches disk"; fi
+
+if grep -rq "dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk" "$RECEIPTS_HOME" 2>/dev/null; then
+  bad "jwt never reaches disk" "found the jwt signature"
+else ok "jwt never reaches disk"; fi
+
+grep -rq "REDACTED" "$RECEIPTS_HOME/ledger" 2>/dev/null
+check $? "a redaction marker is written in its place"
+
+out="$("$CLI" log --thread leaky2 --approach "env" --outcome fail --evidence 'AWS_SECRET_ACCESS_KEY=abcd1234efgh' 2>&1)"
+if grep -rq "abcd1234efgh" "$RECEIPTS_HOME" 2>/dev/null; then
+  bad "KEY=VALUE secrets are redacted" "found abcd1234efgh"
+else ok "KEY=VALUE secrets are redacted"; fi
+
+# ------------------------------------------------------------------------- tool
+printf -- '\n-- tool library\n'
+printf '#!/usr/bin/env bash\nprintf "4812\\n"\n' > "$TMP/probe.sh"; chmod +x "$TMP/probe.sh"
+"$CLI" tool add "$TMP/probe.sh" --name dupe-audit --desc "count duplicate orders" \
+  --usage "dupe-audit <coll>" --returned "4,812 dupes in orders" >/dev/null 2>&1
+check $? "tool add registers a script"
+
+out="$("$CLI" tool search "duplicate" 2>&1)"
+contains "$out" "dupe-audit" && contains "$out" "4,812"; check $? "tool search finds it with what it returned"
+
+out="$("$CLI" tool run dupe-audit 2>&1)"
+contains "$out" "4812"; check $? "tool run executes the registered script"
+
+out="$("$CLI" tool search "no-such-tool-xyz" 2>&1)"
+contains "$out" "safe to write one"; check $? "tool search miss says it is safe to write one"
+
+# ----------------------------------------------------------------------- import
+printf -- '\n-- import existing notes\n'
+mkdir -p "$TMP/notes"
+cat > "$TMP/notes/currys-antibot.md" <<'EOF'
+# currys-antibot
+
+## Scope
+Getting past the challenge on the listing pages.
+
+## What's PROVEN working
+- real Chrome with the stock profile gets through consistently, 40/40 over an hour
+
+## Dead ends already ruled out
+- httpx with rotated UA, blocked every time with a 403 interstitial
+- headless chrome with the stealth patch, challenge still served on 18/20
+
+## Key findings
+- the challenge only appears after the third request in a session
+EOF
+
+out="$("$CLI" import "$TMP/notes" --dry-run 2>&1)"
+contains "$out" "DRY RUN" && contains "$out" "3 row"; check $? "import --dry-run counts rows without writing"
+[ ! -f "$RECEIPTS_HOME/ledger/currys-antibot.md" ]; check $? "import --dry-run writes nothing"
+
+out="$("$CLI" import "$TMP/notes" 2>&1)"
+contains "$out" "imported 1 file"; check $? "import creates the thread"
+
+body="$("$CLI" thread currys-antibot 2>&1)"
+contains "$body" "- [PASS]" && contains "$body" "real Chrome"; check $? "a PASS heading yields a PASS row"
+contains "$body" "- [FAIL]" && contains "$body" "httpx";       check $? "a dead-end heading yields FAIL rows"
+contains "$body" "tags: imported";                              check $? "imported rows are tagged as second-hand"
+contains "$body" "Imported from currys-antibot.md";             check $? "provenance is recorded"
+! contains "$body" "only appears after the third request";      check $? "an ambiguous heading is NOT guessed into a row"
+
+# ------------------------------------------------------------------- stop gate
+printf -- '\n-- the Stop gate\n'
+GATE="$HERE/hooks/stop-gate.sh"
+payload='{"session_id":"gatetest","hook_event_name":"Stop"}'
+
+rm -f "$RECEIPTS_HOME/state/logged.gatetest" "$RECEIPTS_HOME/state/skip.gatetest"
+out="$(printf '%s' "$payload" | "$GATE" 2>&1)"; rc=$?
+[ "$rc" = "0" ] && contains "$out" "observe mode"; check $? "unlogged session: observe mode warns but allows (exit 0)"
+
+out="$(printf '%s' "$payload" | RECEIPTS_ENFORCE=1 "$GATE" 2>&1)"; rc=$?
+[ "$rc" = "2" ] && contains "$out" "nothing was logged"; check $? "unlogged session: enforce mode BLOCKS (exit 2)"
+
+RECEIPTS_SESSION=gatetest "$CLI" log --thread gated --approach a --outcome pass --evidence "n=1" >/dev/null 2>&1
+out="$(printf '%s' "$payload" | RECEIPTS_ENFORCE=1 "$GATE" 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "after logging: enforce mode lets the agent finish"
+
+rm -f "$RECEIPTS_HOME/state/logged.gatetest"
+RECEIPTS_SESSION=gatetest "$CLI" skip --reason "trivial" >/dev/null 2>&1
+out="$(printf '%s' "$payload" | RECEIPTS_ENFORCE=1 "$GATE" 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "skip --reason excuses the gate"
+
+# --------------------------------------------------------------- session recall
+printf -- '\n-- SessionStart recall hook\n'
+out="$("$HERE/hooks/session-start-recall.sh" 2>&1)"; rc=$?
+[ "$rc" = "0" ] && contains "$out" "receipts search"; check $? "recall hook prints the search hint and exits 0"
+contains "$out" "thread(s)"; check $? "recall hook reports what is on disk"
+
+# ------------------------------------------------------------------ team sync
+printf -- '\n-- team mode (local bare repo, no network)\n'
+# --initial-branch=main so the bare HEAD matches what `team init` pushes,
+# otherwise a clone lands on an empty `master` and looks mysteriously broken.
+git init -q --bare --initial-branch=main "$TMP/remote.git" 2>/dev/null
+out="$("$CLI" team init "$TMP/remote.git" 2>&1)"
+contains "$out" "merge=union"; check $? "team init sets a union merge driver for appends"
+grep -q 'merge=union' "$RECEIPTS_HOME/.gitattributes"; check $? ".gitattributes is written"
+grep -q '^state/' "$RECEIPTS_HOME/.gitignore";          check $? "machine-local state is gitignored"
+
+out="$("$CLI" team sync 2>&1)"
+contains "$out" "synced with origin"; check $? "team sync pushes to the remote"
+
+out="$("$CLI" team status 2>&1)"
+contains "$out" "shared ledger" && contains "$out" "Test Runner"; check $? "team status shows the remote and authors"
+
+# second clone must see the rows, and state/ must NOT have travelled
+git clone -q "$TMP/remote.git" "$TMP/clone" 2>/dev/null
+grep -q "pool size 64" "$TMP/clone/ledger/db-pool.md" 2>/dev/null
+check $? "a teammate's clone contains the ledger rows"
+[ ! -d "$TMP/clone/state" ]; check $? "runtime state did not sync to the team repo"
+
+# concurrent appends from two clones must BOTH survive the union merge
+(
+  cd "$TMP/clone" || exit 1
+  printf -- '- [FAIL] 2026-12-09 · teammate approach · their evidence · by: Teammate\n' >> ledger/db-pool.md
+  git -c user.name=Teammate -c user.email=t@e.com commit -aqm "teammate row" 2>/dev/null
+  git push -q origin main 2>/dev/null
+)
+"$CLI" log --thread db-pool --approach "my later approach" --outcome pass --evidence "mine n=2" >/dev/null 2>&1
+"$CLI" team sync >/dev/null 2>&1
+body="$(cat "$RECEIPTS_HOME/ledger/db-pool.md")"
+contains "$body" "teammate approach" && contains "$body" "my later approach"
+check $? "union merge keeps BOTH sides of a concurrent append"
+
+# ---------------------------------------------------------------------- doctor
+printf -- '\n-- doctor\n'
+out="$("$CLI" doctor 2>&1)"
+contains "$out" "redaction:   on"; check $? "doctor reports redaction is on"
+contains "$out" "shared:      yes"; check $? "doctor reports the shared ledger"
+
+# ----------------------------------------------------------------------- done
+printf '\n== %s passed, %s failed ==\n\n' "$PASS" "$FAIL"
+rm -rf "$TMP"
+[ "$FAIL" = "0" ] || exit 1

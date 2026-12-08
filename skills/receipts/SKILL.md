@@ -65,6 +65,18 @@ receipts tool add ./probe.sh --name <target>-<action> \
 Never put secrets, tokens, cookies or credentials in a tool or a ledger row. Reference
 paths and shapes, never values.
 
+## Resuming, importing, sharing
+
+- **After a `/clear` or a compaction:** `receipts resume` prints the newest `ACTIVE` thread's
+  next step, its last attempts, and keywords to search. Clearing context is free *because the
+  write already happened* — so never clear before logging.
+- **Existing notes:** `receipts import <path> --dry-run` first, then without. Imported rows
+  are tagged `imported` and are **second-hand** — re-verify one before trusting it as
+  known-good.
+- **On a shared ledger:** `receipts team sync` after logging, so teammates see it. A `FAIL`
+  row from a teammate is still a disproof: read its evidence and its date before re-running
+  that approach.
+
 ## The gate
 
 A Stop hook checks that this session logged something. It's **observe-only** until

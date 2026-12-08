@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS ships bash 3.2; Ubuntu ships bash 5. The CLI must work on both,
+        # which is why there are no arrays or `mapfile` in it.
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash version
+        run: bash --version | head -1
+
+      - name: syntax check every script
+        run: |
+          for f in bin/receipts install.sh hooks/*.sh tests/*.sh examples/tools/*/*.sh; do
+            [ -f "$f" ] || continue
+            bash -n "$f" && echo "ok  $f"
+          done
+
+      - name: test suite
+        run: ./tests/run-tests.sh
+
+      - name: installer runs clean, and uninstall reverses it
+        run: |
+          ./install.sh
+          export PATH="$HOME/.local/bin:$PATH"
+          receipts doctor
+          receipts log --thread ci --approach "ci smoke" --outcome pass --evidence "exit 0 on ${{ matrix.os }}"
+          receipts search "ci smoke"
+          ./install.sh --uninstall
+          test ! -e "$HOME/.local/bin/receipts" && echo "uninstall removed the CLI"
+          test ! -d "$HOME/.claude/skills/receipts" && echo "uninstall removed the skill"
+
+  scrub:
+    name: clean-room scrub
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: no secrets, no private-origin identifiers
+        run: ./tests/scrub-check.sh

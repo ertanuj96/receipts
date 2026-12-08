@@ -5,25 +5,63 @@
 # that won't let an agent finish without recording the outcome.
 #
 # Everything is plain markdown under $RECEIPTS_HOME (default ~/.receipts).
+# Portable to macOS bash 3.2: no mapfile, no associative arrays.
 set -uo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
 LEDGER="$RHOME/ledger"
 TOOLS="$RHOME/tools"
 STATE="$RHOME/state"
 
-die()  { printf 'receipts: %s\n' "$*" >&2; exit 2; }
+die()   { printf 'receipts: %s\n' "$*" >&2; exit 2; }
 ensure(){ mkdir -p "$LEDGER" "$TOOLS" "$STATE"; }
-today(){ date +%F; }
-slug() { printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr ' _' '-' | tr -cd 'a-z0-9.-'; }
+today() { date +%F; }
+slug()  { printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr ' _' '-' | tr -cd 'a-z0-9.-'; }
+upper() { printf '%s' "${1:-}" | tr '[:lower:]' '[:upper:]'; }
+
+# Who wrote this row (matters once a ledger is shared).
+author() {
+  if [ -n "${RECEIPTS_AUTHOR:-}" ]; then printf '%s' "$RECEIPTS_AUTHOR"; return; fi
+  a="$(git config user.name 2>/dev/null)"
+  [ -n "$a" ] || a="$(id -un 2>/dev/null)"
+  printf '%s' "${a:-unknown}"
+}
+
+# Commit to the shared ledger even on a machine with no global git identity,
+# so `team` works for someone who has never configured git.
+ledger_commit() {
+  em="$(git config user.email 2>/dev/null)"; [ -n "$em" ] || em="receipts@localhost"
+  git -C "$RHOME" -c user.name="$(author)" -c user.email="$em" commit "$@"
+}
+
+# --------------------------------------------------------------------- redaction
+# Nothing reaches disk before passing through here. A ledger's whole job is to
+# record evidence, and evidence is exactly where a token gets pasted by accident.
+# Set RECEIPTS_NO_REDACT=1 only if you know why you're doing it.
+redact() {
+  if [ "${RECEIPTS_NO_REDACT:-0}" = "1" ]; then printf '%s' "$1"; return; fi
+  printf '%s' "$1" | sed -E \
+    -e 's#(mongodb\+srv|mongodb|postgresql|postgres|mysql|redis|amqps?|https?)://[^:/@ ]+:[^@ ]+@#\1://[REDACTED:credentials]@#g' \
+    -e 's#-----BEGIN[A-Z ]*PRIVATE KEY-----#[REDACTED:private-key]#g' \
+    -e 's#(gh[pousr]_)[A-Za-z0-9]{16,}#[REDACTED:github-token]#g' \
+    -e 's#glpat-[A-Za-z0-9_-]{15,}#[REDACTED:gitlab-token]#g' \
+    -e 's#(AKIA|ASIA)[0-9A-Z]{12,}#[REDACTED:aws-key]#g' \
+    -e 's#AIza[0-9A-Za-z_-]{30,}#[REDACTED:google-key]#g' \
+    -e 's#sk-(ant-)?[A-Za-z0-9_-]{20,}#[REDACTED:api-key]#g' \
+    -e 's#xox[baprs]-[A-Za-z0-9-]{10,}#[REDACTED:slack-token]#g' \
+    -e 's#[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}#[REDACTED:telegram-token]#g' \
+    -e 's#eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}#[REDACTED:jwt]#g' \
+    -e 's#([Bb]earer|[Bb]asic) +[A-Za-z0-9._~+/=-]{16,}#\1 [REDACTED]#g' \
+    -e 's#([A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY))=[^ ]+#\1=[REDACTED]#g'
+}
 
 # ---------------------------------------------------------------- thread files
-# A thread file is BOTH views of one effort: narrative for humans, plus a
-# ledger section of structured rows for queries. "Attempts" is kept last so a
-# new row is a plain append.
+# A thread file is BOTH views of one effort: narrative for humans, plus a ledger
+# section of structured rows for queries. "Attempts" is kept LAST so a new row
+# is a plain append — which is also what makes `merge=union` safe for teams.
 scaffold_thread() {
-  local f="$1" name="$2"
+  f="$1"; name="$2"
   cat > "$f" <<EOF
 # $name
 
@@ -40,9 +78,18 @@ The literal next step a fresh session should take.
 EOF
 }
 
+append_row() {  # append_row <file> <outcome> <approach> <evidence> <tags>
+  f="$1"; out="$(upper "$2")"; ap="$3"; ev="$4"; tg="${5:-}"
+  grep -q '^## Attempts (ledger)' "$f" || printf '\n## Attempts (ledger)\n' >> "$f"
+  row="- [$out] $(today) · ${ap} — ${ev} · by: $(author)"
+  [ -n "$tg" ] && row="$row · tags: $tg"
+  printf '%s\n' "$row" >> "$f"
+  printf '%s' "$row"
+}
+
 # ------------------------------------------------------------------------ log
 cmd_log() {
-  local thread="" approach="" outcome="" evidence="" tags=""
+  thread=""; approach=""; outcome=""; evidence=""; tags=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --thread)   thread="${2:-}";   shift 2 ;;
@@ -55,45 +102,32 @@ cmd_log() {
   done
   [ -n "$thread" ]   || die "log: --thread is required"
   [ -n "$approach" ] || die "log: --approach is required"
-  case "$outcome" in
-    pass|fail) : ;;
-    *) die "log: --outcome must be 'pass' or 'fail' (got '${outcome:-}')" ;;
-  esac
-  # Evidence is the whole point: the number or the log line, not an adjective.
+  case "$outcome" in pass|fail) : ;; *) die "log: --outcome must be 'pass' or 'fail' (got '${outcome:-}')" ;; esac
   [ -n "$evidence" ] || die "log: --evidence is required — the number or the log line, not 'it worked'"
 
   ensure
-  local s; s="$(slug "$thread")"
-  local f="$LEDGER/$s.md"
+  s="$(slug "$thread")"; f="$LEDGER/$s.md"
   [ -f "$f" ] || scaffold_thread "$f" "$thread"
-  grep -q '^## Attempts (ledger)' "$f" || printf '\n## Attempts (ledger)\n' >> "$f"
 
-  local row="- [$(printf '%s' "$outcome" | tr '[:lower:]' '[:upper:]')] $(today) · ${approach} — ${evidence}"
-  [ -n "$tags" ] && row="$row · tags: $tags"
-  printf '%s\n' "$row" >> "$f"
-
-  # mark this session as having shown its receipts (the Stop gate reads this)
+  approach="$(redact "$approach")"; evidence="$(redact "$evidence")"; tags="$(redact "$tags")"
+  row="$(append_row "$f" "$outcome" "$approach" "$evidence" "$tags")"
   touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
-
-  printf 'receipts: recorded in %s\n' "$f"
-  printf '  %s\n' "$row"
+  printf 'receipts: recorded in %s\n  %s\n' "$f" "$row"
 }
 
 # --------------------------------------------------------------------- search
 cmd_search() {
   [ $# -gt 0 ] || die "search: need a query"
-  ensure
-  local q="$*" hits=0
-  shopt -s nullglob
+  ensure; q="$*"; hits=0
   for f in "$LEDGER"/*.md; do
-    local t; t="$(basename "$f" .md)"
+    [ -f "$f" ] || continue
+    t="$(basename "$f" .md)"
     while IFS= read -r line; do
       [ -z "$line" ] && continue
       printf '  %-22s %s\n' "$t" "$line"
       hits=$((hits+1))
     done < <(grep -i -- "$q" "$f" 2>/dev/null | grep '^- \[' || true)
   done
-  shopt -u nullglob
   if [ "$hits" -eq 0 ]; then
     printf 'receipts: no prior attempt matching "%s" — this is new ground.\n' "$q"
   else
@@ -103,38 +137,34 @@ cmd_search() {
 
 # ----------------------------------------------------------------------- list
 cmd_list() {
-  ensure
-  shopt -s nullglob
-  local any=0
+  ensure; any=0
   for f in "$LEDGER"/*.md; do
-    any=1
-    local t p fl
-    t="$(basename "$f" .md)"
+    [ -f "$f" ] || continue
+    any=1; t="$(basename "$f" .md)"
     p="$(grep -c '^- \[PASS\]' "$f" 2>/dev/null)";  p="${p:-0}"
     fl="$(grep -c '^- \[FAIL\]' "$f" 2>/dev/null)"; fl="${fl:-0}"
-    printf '  %-28s  pass:%-4s fail:%-4s\n' "$t" "$p" "$fl"
+    st="$(grep -m1 '^\*\*Status:\*\*' "$f" 2>/dev/null | sed -E 's/^\*\*Status:\*\* *//; s/ *—.*//')"
+    printf '  %-28s  pass:%-4s fail:%-4s %s\n' "$t" "$p" "$fl" "${st:-}"
   done
-  shopt -u nullglob
   [ "$any" -eq 1 ] || printf 'receipts: no threads yet. Start with: receipts log --thread <name> ...\n'
 }
 
 # --------------------------------------------------------------------- thread
 cmd_thread() {
-  local s="" section=""
   s="$(slug "${1:-}")"; shift || true
   [ -n "$s" ] || die "thread: need a thread slug (see: receipts list)"
+  section=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --section) section="${2:-}"; shift 2 ;;
       *) die "thread: unknown flag '$1'" ;;
     esac
   done
-  local f="$LEDGER/$s.md"
+  f="$LEDGER/$s.md"
   [ -f "$f" ] || die "thread: no such thread '$s'"
   if [ -z "$section" ]; then
     while IFS= read -r l; do printf '%s\n' "$l"; done < "$f"
   else
-    # section-level recall: return ONE section, not the whole file
     awk -v want="$section" '
       /^## / { inside = (index(tolower($0), tolower(want)) > 0) }
       inside { print }
@@ -142,29 +172,227 @@ cmd_thread() {
   fi
 }
 
+# --------------------------------------------------------------------- resume
+# What makes clearing context free: the write already happened, so a fresh
+# session can pick the thread back up from disk.
+cmd_resume() {
+  ensure
+  s="$(slug "${1:-}")"
+  if [ -z "$s" ]; then
+    newest=""
+    for f in "$LEDGER"/*.md; do
+      [ -f "$f" ] || continue
+      grep -qi '^\*\*Status:\*\* *ACTIVE' "$f" 2>/dev/null || continue
+      if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest="$f"; fi
+    done
+    [ -n "$newest" ] || { printf 'receipts: no ACTIVE thread to resume.\n'; return 0; }
+    s="$(basename "$newest" .md)"
+  fi
+  f="$LEDGER/$s.md"
+  [ -f "$f" ] || die "resume: no such thread '$s'"
+
+  printf '== resuming thread: %s\n\n' "$s"
+  awk '/^## Resume here/{i=1;next} /^## /{i=0} i' "$f" | sed '/^$/d' | sed 's/^/  /'
+  printf '\n-- last attempts:\n'
+  grep '^- \[' "$f" 2>/dev/null | tail -5 | sed 's/^/  /'
+  printf '\n-- keywords: %s\n' \
+    "$(grep '^- \[' "$f" 2>/dev/null | tr 'A-Z' 'a-z' \
+       | tr -cs 'a-z0-9' '\n' | awk 'length($0)>4' | sort | uniq -c \
+       | sort -rn | head -8 | awk '{printf "%s ", $2}')"
+  printf -- '-- full thread: receipts thread %s\n' "$s"
+}
+
+# --------------------------------------------------------------------- import
+# Bring in history you already have. Conservative by design: it NEVER invents an
+# outcome. A line it cannot classify is kept as narrative, not guessed into a row.
+classify_heading() {  # -> pass | fail | narrative
+  h="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$h" in
+    *"dead end"*|*"dead-end"*|*"ruled out"*|*fail*|*disproven*|*"did not work"*|*"doesn't work"*|*"does not work"*|*rejected*)
+      printf 'fail' ;;
+    *proven*|*"what works"*|*working*|*verified*|*succeed*|*success*|*"known good"*|*"known-good"*)
+      printf 'pass' ;;
+    *) printf 'narrative' ;;
+  esac
+}
+
+cmd_import() {
+  src="${1:-}"; shift || true
+  [ -n "$src" ] || die "import: need a file or directory of markdown notes"
+  [ -e "$src" ] || die "import: '$src' does not exist"
+  dry=0; tag="imported"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) dry=1; shift ;;
+      --tag)     tag="${2:-imported}"; shift 2 ;;
+      *) die "import: unknown flag '$1'" ;;
+    esac
+  done
+  ensure
+
+  list="$(mktemp -t receiptsimport.XXXXXX)"
+  trap 'rm -f "$list"' EXIT
+  if [ -d "$src" ]; then
+    find "$src" -maxdepth 2 -type f -name '*.md' 2>/dev/null | sort > "$list"
+  else
+    printf '%s\n' "$src" > "$list"
+  fi
+  n_files=0; n_rows=0; n_narr=0; n_threads=0
+
+  while IFS= read -r sf; do
+    [ -f "$sf" ] || continue
+    base="$(basename "$sf" .md)"
+    case "$base" in _*|README) continue ;; esac
+    s="$(slug "$base")"; [ -n "$s" ] || continue
+    f="$LEDGER/$s.md"
+    n_files=$((n_files+1))
+
+    # Walk the file section by section. Heading decides the mode; a bullet under
+    # a pass/fail heading becomes a row, anything else stays narrative. Rows
+    # already in receipts format are carried over verbatim.
+    rows=""
+    mode="narrative"
+    while IFS= read -r line; do
+      trimmed="$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+      case "$trimmed" in
+        '#'*)
+          mode="$(classify_heading "$trimmed")"
+          ;;
+        '- [PASS]'*|'- [FAIL]'*)
+          rows="$rows$trimmed"$'\n'
+          ;;
+        '- '*|'* '*)
+          txt="$(printf '%s' "$trimmed" | sed -E 's/^[-*][[:space:]]+//')"
+          if [ "$mode" = "pass" ] || [ "$mode" = "fail" ]; then
+            if [ "${#txt}" -ge 8 ]; then
+              rows="$rows- [$(upper "$mode")] $(today) · imported · $(redact "$txt") · by: $(author) · tags: $tag"$'\n'
+            fi
+          else
+            n_narr=$((n_narr+1))
+          fi
+          ;;
+      esac
+    done < "$sf"
+
+    cnt="$(printf '%s' "$rows" | grep -c '^- \[' 2>/dev/null)"; cnt="${cnt:-0}"
+    if [ "$dry" = "1" ]; then
+      printf '  %-34s -> %s row(s)\n' "$base" "$cnt"
+      n_rows=$((n_rows+cnt)); continue
+    fi
+
+    if [ ! -f "$f" ]; then scaffold_thread "$f" "$base"; n_threads=$((n_threads+1)); fi
+    # Rows go under Attempts, which must stay the LAST heading so that later
+    # plain appends (and the union merge driver) keep working. Provenance is a
+    # plain line rather than a new heading, for exactly the same reason.
+    grep -q '^## Attempts (ledger)' "$f" || printf '\n## Attempts (ledger)\n' >> "$f"
+    grep -q "Imported from $(basename "$sf")" "$f" 2>/dev/null || \
+      printf '_Imported from %s — second-hand rows, classified from headings; outcomes never invented._\n' \
+        "$(basename "$sf")" >> "$f"
+    [ "$cnt" != "0" ] && printf '%s' "$rows" >> "$f"
+    n_rows=$((n_rows+cnt))
+  done < "$list"
+
+  if [ "$dry" = "1" ]; then
+    printf '\nreceipts: DRY RUN — %s file(s) would yield %s row(s). Nothing written.\n' "$n_files" "$n_rows"
+  else
+    printf 'receipts: imported %s file(s): %s new thread(s), %s row(s), %s line(s) left as narrative.\n' \
+      "$n_files" "$n_threads" "$n_rows" "$n_narr"
+    printf '  rows are tagged "%s" — second-hand until you re-verify them.\n' "$tag"
+    touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
+  fi
+}
+
+# ----------------------------------------------------------------------- team
+# A shared ledger is a git repo. Rows are append-only, so `merge=union` keeps
+# BOTH sides of a concurrent append instead of making anyone resolve a conflict.
+# It must live on the default branch: a ledger on a feature branch is invisible
+# to every other branch, which defeats the point of sharing it.
+team_default_branch() {
+  b="$(git -C "$RHOME" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+  printf '%s' "${b:-}"
+}
+
+cmd_team() {
+  sub="${1:-}"; shift || true
+  case "$sub" in
+    init)
+      url="${1:-}"; [ -n "$url" ] || die "team init: need a git remote URL"
+      ensure
+      if [ ! -d "$RHOME/.git" ]; then git -C "$RHOME" init -q -b main; fi
+      # union merge is what makes concurrent appends conflict-free
+      printf 'ledger/*.md merge=union\n' > "$RHOME/.gitattributes"
+      cat > "$RHOME/.gitignore" <<'EOF'
+# machine-local runtime state never syncs
+state/
+*.log
+EOF
+      git -C "$RHOME" remote remove origin 2>/dev/null || true
+      git -C "$RHOME" remote add origin "$url"
+      git -C "$RHOME" add -A >/dev/null 2>&1
+      ledger_commit -q -m "receipts: init shared ledger" 2>/dev/null || true
+      printf 'receipts: shared ledger initialised in %s\n' "$RHOME"
+      printf '  remote: %s\n  branch: %s\n  merge:  ledger/*.md merge=union (appends never conflict)\n' \
+        "$url" "$(team_default_branch)"
+      printf '  next:   receipts team sync\n'
+      ;;
+    sync)
+      [ -d "$RHOME/.git" ] || die "team sync: not a shared ledger yet — run: receipts team init <git-url>"
+      br="$(team_default_branch)"
+      case "$br" in
+        main|master) : ;;
+        '') die "team sync: detached HEAD; checkout the default branch first" ;;
+        *) printf 'receipts: WARNING on branch "%s" — a ledger belongs on the default branch, or teammates cannot see it.\n' "$br" >&2 ;;
+      esac
+      git -C "$RHOME" add -A >/dev/null 2>&1
+      if ! git -C "$RHOME" diff --cached --quiet 2>/dev/null; then
+        ledger_commit -q -m "receipts: $(author) $(today)"
+        printf 'receipts: committed local rows\n'
+      else
+        printf 'receipts: nothing local to commit\n'
+      fi
+      # merge (not rebase) so the union driver applies
+      if git -C "$RHOME" remote get-url origin >/dev/null 2>&1; then
+        git -C "$RHOME" pull --no-rebase -q origin "$br" 2>&1 | tail -2
+        git -C "$RHOME" push -q origin "$br" 2>&1 | tail -2
+        printf 'receipts: synced with origin/%s\n' "$br"
+      else
+        printf 'receipts: no origin remote set\n' >&2
+      fi
+      ;;
+    status)
+      if [ ! -d "$RHOME/.git" ]; then printf 'receipts: solo (no shared ledger)\n'; return 0; fi
+      printf 'receipts: shared ledger\n'
+      printf '  remote:  %s\n' "$(git -C "$RHOME" remote get-url origin 2>/dev/null || echo none)"
+      printf '  branch:  %s\n' "$(team_default_branch)"
+      printf '  authors: %s\n' "$(grep -rh '· by: ' "$LEDGER" 2>/dev/null | sed -E 's/.*· by: ([^·]*).*/\1/' | sed 's/ *$//' | sort -u | tr '\n' ',' | sed 's/,$//')"
+      printf '  pending: %s file(s)\n' "$(git -C "$RHOME" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+      ;;
+    *) die "team: use 'init <git-url>', 'sync' or 'status'" ;;
+  esac
+}
+
 # ----------------------------------------------------------------------- tool
 cmd_tool() {
-  local sub="${1:-}"; shift || true
+  sub="${1:-}"; shift || true
   case "$sub" in
     search)
       [ $# -gt 0 ] || die "tool search: need a query"
-      ensure; local q="$*" hits=0
-      shopt -s nullglob
+      ensure; q="$*"; hits=0
       for d in "$TOOLS"/*/; do
-        local n; n="$(basename "$d")"
+        [ -d "$d" ] || continue
+        n="$(basename "$d")"
         if grep -qi -- "$q" "$d/TOOL.md" 2>/dev/null || printf '%s' "$n" | grep -qi -- "$q"; then
           printf '  %s\n' "$n"
-          grep -E '^(usage|deps|returned|question):' "$d/TOOL.md" 2>/dev/null | sed 's/^/    /'
+          grep -E '^(question|usage|deps|returned|validated):' "$d/TOOL.md" 2>/dev/null | sed 's/^/    /'
           hits=$((hits+1))
         fi
       done
-      shopt -u nullglob
       [ "$hits" -eq 0 ] && printf 'receipts: no existing tool matches "%s" — safe to write one (then register it).\n' "$q"
       ;;
     add)
-      local file="${1:-}"; shift || true
+      file="${1:-}"; shift || true
       [ -f "$file" ] || die "tool add: '$file' is not a file"
-      local name="" desc="" usage="" deps="" returned=""
+      name=""; desc=""; usage=""; deps=""; returned=""
       while [ $# -gt 0 ]; do
         case "$1" in
           --name)     name="${2:-}";     shift 2 ;;
@@ -178,25 +406,26 @@ cmd_tool() {
       [ -n "$name" ]     || die "tool add: --name is required"
       [ -n "$returned" ] || die "tool add: --returned is required — what it ACTUALLY returned when it ran"
       ensure
-      local n d; n="$(slug "$name")"; d="$TOOLS/$n"
-      mkdir -p "$d"; cp "$file" "$d/$(basename "$file")"; chmod +x "$d/$(basename "$file")" 2>/dev/null || true
+      n="$(slug "$name")"; d="$TOOLS/$n"; mkdir -p "$d"
+      cp "$file" "$d/$(basename "$file")"; chmod +x "$d/$(basename "$file")" 2>/dev/null || true
       cat > "$d/TOOL.md" <<EOF
 # $n
 
-question: ${desc:-what question this answers}
-usage: ${usage:-$n}
-deps: ${deps:-none}
-returned: $returned
+question: $(redact "${desc:-what question this answers}")
+usage: $(redact "${usage:-$n}")
+deps: $(redact "${deps:-none}")
+returned: $(redact "$returned")
 validated: $(today)
+author: $(author)
 entry: $(basename "$file")
 EOF
       printf 'receipts: registered tool %s (%s)\n' "$n" "$d"
       touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
       ;;
     run)
-      local name="${1:-}"; shift || true
+      name="${1:-}"; shift || true
       [ -n "$name" ] || die "tool run: need a tool name"
-      local n d entry; n="$(slug "$name")"; d="$TOOLS/$n"
+      n="$(slug "$name")"; d="$TOOLS/$n"
       [ -d "$d" ] || die "tool run: no such tool '$n'"
       entry="$(grep '^entry:' "$d/TOOL.md" 2>/dev/null | head -1 | sed 's/^entry:[[:space:]]*//')"
       [ -n "$entry" ] || die "tool run: '$n' has no entry file"
@@ -204,9 +433,8 @@ EOF
       exec "$d/$entry" "$@"
       ;;
     list)
-      ensure; shopt -s nullglob
-      for d in "$TOOLS"/*/; do printf '  %s\n' "$(basename "$d")"; done
-      shopt -u nullglob
+      ensure
+      for d in "$TOOLS"/*/; do [ -d "$d" ] && printf '  %s\n' "$(basename "$d")"; done
       ;;
     *) die "tool: use 'search', 'add', 'run' or 'list'" ;;
   esac
@@ -214,7 +442,7 @@ EOF
 
 # ----------------------------------------------------------------------- skip
 cmd_skip() {
-  local reason=""
+  reason=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --reason) reason="${2:-}"; shift 2 ;;
@@ -222,23 +450,24 @@ cmd_skip() {
     esac
   done
   [ -n "$reason" ] || die "skip: --reason is required"
-  ensure
-  touch "$STATE/skip.${RECEIPTS_SESSION:-default}"
+  ensure; touch "$STATE/skip.${RECEIPTS_SESSION:-default}"
   printf 'receipts: gate skipped for this session (%s)\n' "$reason"
 }
 
 # --------------------------------------------------------------------- doctor
 cmd_doctor() {
   ensure
-  local threads tools enforce
   threads="$(ls -1 "$LEDGER"/*.md 2>/dev/null | wc -l | tr -d ' ')"
   tools="$(ls -1d "$TOOLS"/*/ 2>/dev/null | wc -l | tr -d ' ')"
-  enforce="${RECEIPTS_ENFORCE:-0}"
+  rows="$(grep -rh '^- \[' "$LEDGER" 2>/dev/null | wc -l | tr -d ' ')"
   printf 'receipts %s\n' "$VERSION"
   printf '  home:        %s\n' "$RHOME"
-  printf '  threads:     %s\n' "$threads"
+  printf '  threads:     %s  (%s rows)\n' "$threads" "$rows"
   printf '  tools:       %s\n' "$tools"
-  printf '  enforcement: %s\n' "$([ "$enforce" = "1" ] && echo 'ENFORCE (blocks)' || echo 'observe only')"
+  printf '  author:      %s\n' "$(author)"
+  printf '  redaction:   %s\n' "$([ "${RECEIPTS_NO_REDACT:-0}" = "1" ] && echo 'OFF (RECEIPTS_NO_REDACT=1)' || echo 'on')"
+  printf '  enforcement: %s\n' "$([ "${RECEIPTS_ENFORCE:-0}" = "1" ] && echo 'ENFORCE (blocks)' || echo 'observe only')"
+  printf '  shared:      %s\n' "$([ -d "$RHOME/.git" ] && echo "yes -> $(git -C "$RHOME" remote get-url origin 2>/dev/null || echo 'no remote')" || echo 'solo')"
   printf '  skill:       %s\n' "$([ -d "$HOME/.claude/skills/receipts" ] && echo installed || echo 'not installed')"
   printf '  cli on PATH: %s\n' "$(command -v receipts >/dev/null 2>&1 && echo yes || echo no)"
 }
@@ -251,26 +480,37 @@ receipts — your coding agent has to show its receipts.
   receipts search <query>                 what was already tried, and what happened
   receipts list                           all threads, with pass/fail counts
   receipts thread <slug> [--section "H"]  one thread, or just one section of it
+  receipts resume [slug]                  pick a thread back up after /clear or compaction
+
+  receipts import <path> [--dry-run]      bring in markdown notes you already have
+  receipts team init <git-url>            make the ledger a shared git repo
+  receipts team sync | status             share it / see who's writing
+
   receipts tool search <query>            find a script before writing one
   receipts tool add <file> --name N --returned "..." [--usage U] [--deps D] [--desc T]
   receipts tool run <name> [-- args...]
   receipts tool list
+
   receipts skip --reason "..."            let this session past the gate
   receipts doctor
 
 Storage: $RECEIPTS_HOME (default ~/.receipts), plain markdown.
-Gate: observe-only unless RECEIPTS_ENFORCE=1.
+Gate:    observe-only unless RECEIPTS_ENFORCE=1.
+Secrets: redacted before anything is written (RECEIPTS_NO_REDACT=1 disables — don't).
 EOF
 }
 
 case "${1:-}" in
-  log)      shift; cmd_log "$@" ;;
-  search)   shift; cmd_search "$@" ;;
-  list)     shift; cmd_list "$@" ;;
-  thread)   shift; cmd_thread "$@" ;;
-  tool)     shift; cmd_tool "$@" ;;
-  skip)     shift; cmd_skip "$@" ;;
-  doctor)   shift; cmd_doctor "$@" ;;
+  log)    shift; cmd_log "$@" ;;
+  search) shift; cmd_search "$@" ;;
+  list)   shift; cmd_list "$@" ;;
+  thread) shift; cmd_thread "$@" ;;
+  resume) shift; cmd_resume "$@" ;;
+  import) shift; cmd_import "$@" ;;
+  team)   shift; cmd_team "$@" ;;
+  tool)   shift; cmd_tool "$@" ;;
+  skip)   shift; cmd_skip "$@" ;;
+  doctor) shift; cmd_doctor "$@" ;;
   -v|--version) printf 'receipts %s\n' "$VERSION" ;;
   ''|-h|--help) usage ;;
   *) die "unknown command '$1' (try: receipts --help)" ;;

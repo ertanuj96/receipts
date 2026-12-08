@@ -122,6 +122,67 @@ receipts doctor
 Everything is plain markdown under `$RECEIPTS_HOME` (default `~/.receipts`). Git it, sync it,
 grep it, delete it. No server, no database you can't read, no lock-in.
 
+## Pick up where you left off
+
+This is what makes clearing context free — the write already happened, so a fresh session
+reads the thread back off disk:
+
+```bash
+receipts resume
+```
+
+It prints the newest `ACTIVE` thread's `Resume here` step, its last attempts, and the
+keywords to search. Wire it to `SessionStart` and `/clear` stops costing you anything.
+
+## Bring your own history
+
+You almost certainly already have notes — the `import` command turns them into a ledger:
+
+```bash
+receipts import ~/notes --dry-run
+```
+
+It walks markdown files, and **classifies by heading**: a bullet under *"What's proven
+working"* becomes a `PASS` row, one under *"Dead ends ruled out"* becomes `FAIL`. Anything
+it can't classify with confidence stays narrative — **it never invents an outcome.**
+Imported rows are tagged `imported`, so second-hand history is always distinguishable from
+something you verified yourself.
+
+## Teams
+
+A shared ledger is just a git repo:
+
+```bash
+receipts team init git@github.com:you/team-ledger.git
+```
+
+```bash
+receipts team sync
+```
+
+Two details that matter:
+
+- **Appends never conflict.** `team init` writes `.gitattributes` with `ledger/*.md
+  merge=union`, so when two people log against the same thread, **both rows survive.** No
+  one resolves a conflict to record a fact.
+- **It lives on the default branch.** A ledger on a feature branch is invisible from every
+  other branch, which defeats the point. `team sync` warns you if you've drifted off it.
+
+Rows carry `by: <author>`, so `team status` shows who's actually contributing knowledge.
+Machine-local runtime state (`state/`) is gitignored and never syncs.
+
+## Secrets
+
+Evidence is exactly where somebody pastes a token by accident, so **every string is redacted
+before it touches disk** — credentialed URIs, GitHub/GitLab/AWS/Google/Slack/OpenAI keys,
+JWTs, bearer headers, private keys, and `*_TOKEN=` / `*_SECRET=` / `*_PASSWORD=` assignments.
+
+The test suite asserts the secret is *not* on disk rather than trusting the regex:
+
+```bash
+./tests/run-tests.sh
+```
+
 ## Does it replace checkpoints?
 
 No — it's two views of one effort. The **thread file** stays a human-readable narrative with a
