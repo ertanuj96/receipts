@@ -182,7 +182,13 @@ out="$("$HERE/hooks/session-start-recall.sh" 2>&1)"; rc=$?
 contains "$out" "thread(s)"; check $? "recall hook reports what is on disk"
 
 # ------------------------------------------------------------------ team sync
-printf -- '\n-- team mode (local bare repo, no network)\n'
+printf -- '\n-- team mode (local bare repo, no network, NO git identity)\n'
+# Reproduce a fresh CI runner / container: no global git identity at all. This is
+# what turned CI red while passing locally — `git pull` could not create its merge
+# commit, so the union merge silently did nothing. Never trust a green local run
+# that depends on your own git config.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_MERGE_AUTOEDIT=no GIT_TERMINAL_PROMPT=0
 # --initial-branch=main so the bare HEAD matches what `team init` pushes,
 # otherwise a clone lands on an empty `master` and looks mysteriously broken.
 git init -q --bare --initial-branch=main "$TMP/remote.git" 2>/dev/null
@@ -215,6 +221,89 @@ check $? "a teammate's clone contains the ledger rows"
 body="$(cat "$RECEIPTS_HOME/ledger/db-pool.md")"
 contains "$body" "teammate approach" && contains "$body" "my later approach"
 check $? "union merge keeps BOTH sides of a concurrent append"
+
+# ------------------------------------------------- installer wires hooks itself
+printf -- '\n-- installer wires hooks additively (must never clobber)\n'
+if ! command -v jq >/dev/null 2>&1; then
+  printf '  --   skipped: jq not installed\n'
+else
+FAKE="$TMP/settings.json"
+cat > "$FAKE" <<'JSON'
+{
+  "theme": "dark",
+  "hooks": {
+    "SessionStart": [ { "hooks": [ { "type": "command", "command": "/existing/recall.sh" } ] } ],
+    "Stop": [ { "hooks": [ { "type": "command", "command": "/existing/guard.sh" } ] } ]
+  }
+}
+JSON
+export RECEIPTS_SETTINGS="$FAKE" RECEIPTS_BIN="$TMP/bin" RECEIPTS_SKILLDIR="$TMP/skill"
+
+out="$("$HERE/install.sh" 2>&1)"
+contains "$out" "Hooks wired"; check $? "install wires the hooks itself"
+jq -e '.hooks.SessionStart | length == 2' "$FAKE" >/dev/null 2>&1; check $? "SessionStart gained exactly one entry"
+jq -e '[.. | .command? // empty] | index("/existing/recall.sh") != null' "$FAKE" >/dev/null 2>&1
+check $? "someone else's SessionStart hook survived"
+jq -e '[.. | .command? // empty] | index("/existing/guard.sh") != null' "$FAKE" >/dev/null 2>&1
+check $? "someone else's Stop hook survived"
+jq -e '.theme == "dark"' "$FAKE" >/dev/null 2>&1; check $? "unrelated settings untouched"
+
+out="$("$HERE/install.sh" 2>&1)"
+contains "$out" "already wired"; check $? "running install twice is a no-op"
+jq -e '.hooks.SessionStart | length == 2' "$FAKE" >/dev/null 2>&1; check $? "no duplicate entry on re-run"
+
+out="$("$HERE/install.sh" --uninstall 2>&1)"
+contains "$out" "unwired"; check $? "uninstall unwires the hooks"
+jq -e '[.. | .command? // empty] | index("/existing/guard.sh") != null' "$FAKE" >/dev/null 2>&1
+check $? "uninstall kept the OTHER tool's hook"
+jq -e '[.. | .command? // empty] | map(select(test("receipts/hooks"))) | length == 0' "$FAKE" >/dev/null 2>&1
+check $? "uninstall removed only receipts' own hooks"
+
+printf 'not json at all' > "$TMP/bad.json"
+out="$(RECEIPTS_SETTINGS="$TMP/bad.json" "$HERE/install.sh" 2>&1)"
+contains "$out" "not valid JSON"; check $? "invalid settings.json is refused, not clobbered"
+grep -q 'not json at all' "$TMP/bad.json"; check $? "invalid settings.json left byte-identical"
+
+RECEIPTS_SETTINGS="$TMP/new/settings.json" "$HERE/install.sh" >/dev/null 2>&1
+jq -e '.hooks.Stop | length == 1' "$TMP/new/settings.json" >/dev/null 2>&1
+check $? "a missing settings.json is created and wired"
+
+unset RECEIPTS_SETTINGS RECEIPTS_BIN RECEIPTS_SKILLDIR
+fi
+
+# --------------------------------------------- session handoff: CLI <-> gate
+printf -- '\n-- session id handoff (gate must not nag a session that logged)\n'
+rm -f "$RECEIPTS_HOME/state/"logged.* "$RECEIPTS_HOME/state/"skip.* 2>/dev/null
+printf '%s' '{"session_id":"handoff123","source":"startup"}' | "$HERE/hooks/session-start-recall.sh" >/dev/null 2>&1
+grep -q 'handoff123' "$RECEIPTS_HOME/state/current-session" 2>/dev/null
+check $? "SessionStart records the session id for the CLI"
+
+# CLI with no RECEIPTS_SESSION must pick that id up
+( unset RECEIPTS_SESSION; "$CLI" log --thread handoff --approach a --outcome pass --evidence "n=1" >/dev/null 2>&1 )
+[ -f "$RECEIPTS_HOME/state/logged.handoff123" ]; check $? "CLI marks the session the hook recorded"
+
+out="$(printf '%s' '{"session_id":"handoff123"}' | RECEIPTS_ENFORCE=1 "$HERE/hooks/stop-gate.sh" 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "gate passes that session even in enforce mode"
+
+# ------------------------------------------ scrub gate must see NEW files too
+printf -- '\n-- clean-room scrub sees files that are not yet tracked\n'
+SG="$TMP/scrubrepo"
+mkdir -p "$SG/tests"
+cp "$HERE/tests/scrub-check.sh" "$SG/tests/scrub-check.sh"; chmod +x "$SG/tests/scrub-check.sh"
+( cd "$SG" && git init -q -b main 2>/dev/null \
+  && git add -A >/dev/null 2>&1 \
+  && git -c user.name=t -c user.email=t@e.com commit -qm init >/dev/null 2>&1 )
+# A brand-new file is the normal state of whatever you are about to commit. A
+# tracked-files-only scan reported "clean" while an untracked ADR carried a work
+# email, and an external scanner had to refuse the commit instead.
+printf 'ACME_INTERNAL_CODENAME\n' > "$SG/leaky.md"
+out="$(cd "$SG" && SCRUB_TERMS="ACME_INTERNAL_CODENAME" ./tests/scrub-check.sh 2>&1)"; rc=$?
+[ "$rc" = "1" ] && contains "$out" "no identifier: ACME_INTERNAL_CODENAME"
+check $? "an untracked file with a private term is caught"
+
+printf 'leaky.md\n' > "$SG/.gitignore"
+out="$(cd "$SG" && SCRUB_TERMS="ACME_INTERNAL_CODENAME" ./tests/scrub-check.sh 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "a gitignored file is correctly NOT treated as a leak"
 
 # ---------------------------------------------------------------------- doctor
 printf -- '\n-- doctor\n'

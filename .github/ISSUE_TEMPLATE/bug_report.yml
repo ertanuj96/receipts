@@ -1,0 +1,72 @@
+name: Bug report
+description: Something behaves differently from what it claims
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project asks its users for evidence, so it had better ask here too.
+        The numbers and the exact output matter more than a description.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+      placeholder: |
+        `receipts team sync` printed "synced with origin/main" but no rows reached the remote.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Exact commands to reproduce
+      description: Copy-pasteable, starting from a clean state if you can.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Actual output
+      description: The real terminal output — not a summary of it.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `receipts doctor`
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: bash
+    attributes:
+      label: bash version
+      description: "`bash --version | head -1` — macOS ships 3.2, which is a frequent cause"
+      placeholder: GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: macOS 15.1 (Apple silicon) / Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I reproduced this on `main`
+        - label: "`./tests/run-tests.sh` result included above if relevant"
+        - label: I have removed any real credentials from the output
+          required: true

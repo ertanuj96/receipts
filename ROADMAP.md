@@ -1,8 +1,10 @@
 # Roadmap
 
 `receipts` is the sharp edge of a larger private system, extracted deliberately small.
-Everything under *Shipped* is covered by `./tests/run-tests.sh` (47 assertions, green on
-macOS bash 3.2 and Ubuntu bash 5).
+Everything under *Shipped* is covered by `./tests/run-tests.sh` — **63 assertions**, run on
+macOS (bash 3.2) and Ubuntu (bash 5), deliberately with **no git identity** so a green local
+run can't depend on the author's `~/.gitconfig`. Every decision below has an
+[ADR](docs/adr/) recording why, and what lost.
 
 ## Shipped — v0.2
 
@@ -24,7 +26,14 @@ macOS bash 3.2 and Ubuntu bash 5).
   excuse. Tested in both modes.
 - **Recall** — SessionStart hook injecting a small map, not the data.
 - **Claude Code skill** — the mandatory protocol.
-- **Reversible installer** — prints every path it touches; CI proves `--uninstall` reverses it.
+- **Self-contained installer** — links the CLI, installs the skill, and **wires the Claude
+  Code hooks itself**: additive (your existing hooks are preserved, not replaced),
+  idempotent, backed up, and it refuses to touch invalid JSON. `--uninstall` surgically
+  removes only receipts' entries. Tested against a settings file that already has another
+  tool's hooks in it.
+- **Session handoff** — `SessionStart` records the session id so the CLI and the Stop gate
+  agree which session they're in. Without it the gate nags a session that *did* log, which
+  is the fastest way for a gate to get itself switched off.
 - **CI** — tests on macOS + Ubuntu, plus a clean-room scrub that fails the build on a real
   secret or an identifier from the private origin.
 

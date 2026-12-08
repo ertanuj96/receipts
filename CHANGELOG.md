@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to `receipts`. Format loosely follows
+[Keep a Changelog](https://keepachangelog.com/); versions follow semver, and while the
+project is `0.x` the interfaces may still move.
+
+## [0.3.0] - 2026-12-09
+
+The release that makes the hooks actually work, and the team ledger actually shareable.
+
+### Added
+- **`receipts resume`** — pick the newest `ACTIVE` thread back up after `/clear` or a
+  compaction: its next step, its last attempts, and keywords to search. This is what makes
+  disposable context genuinely free.
+- **`receipts import <path>`** — turn markdown notes you already have into a ledger.
+  Classifies by heading, tags rows `imported`, records provenance, and never invents an
+  outcome it cannot justify. `--dry-run` first.
+- **`receipts team init | sync | status`** — a shared ledger is a git repo with
+  `ledger/*.md merge=union`, so concurrent appends from two people both survive instead of
+  becoming a conflict. Rows carry `by: <author>`; machine-local `state/` never syncs.
+- **Secret redaction** on every string before it reaches disk — credentialed URIs,
+  GitHub/GitLab/AWS/Google/OpenAI/Slack/Telegram tokens, JWTs, bearer headers, PEM keys,
+  and `*_TOKEN=` style assignments. On by default.
+- **The installer wires the Claude Code hooks itself** — additive, idempotent, backed up,
+  and it refuses to touch invalid JSON. `--uninstall` removes only receipts' own entries;
+  `--no-hooks` skips.
+- **`SessionStart` auto-resume** after `clear`/`compact`.
+- **Architecture Decision Records** in [`docs/adr/`](docs/adr/) — 13 decisions with the
+  evidence that forced them, including the rejected alternatives.
+- **CI**: shellcheck, an integration suite on macOS (bash 3.2) and Ubuntu (bash 5) run with
+  *no git identity*, an install/uninstall round-trip, a clean-room scrub, and a check that
+  no commit author email is a real address. Job timeouts, least-privilege tokens, and
+  concurrency cancellation.
+- **Release automation** — pushing a `v*` tag verifies, then publishes a GitHub release.
+
+### Fixed
+- **`team sync` could hang forever.** A non-fast-forward `git pull` opened `$EDITOR` and
+  waited. Observed as a 15-minute wedged test run. All ledger git calls now run with
+  `GIT_MERGE_AUTOEDIT=no` and `--no-edit`.
+- **`team sync` silently did nothing without a git identity.** A fresh CI runner or
+  container has none, so the merge commit could not be created — CI was red for two commits
+  with exactly one failing assertion that passed on every laptop. Ledger git calls now
+  always supply an identity.
+- **The gate nagged sessions that had logged.** The CLI keyed its marker on
+  `$RECEIPTS_SESSION` while the Stop hook read `session_id` from its payload; they never
+  matched. `SessionStart` now records the id for both to share.
+- **`import` broke later appends.** It added a `## Imported from` heading after
+  `## Attempts (ledger)`, so Attempts stopped being the last section — breaking plain
+  appends and union merges. Provenance is now a plain line.
+- **The clean-room gate leaked what it was checking for.** `tests/scrub-check.sh` hardcoded
+  employer identifiers as grep patterns, publishing them in order to detect them. Terms now
+  come from `$SCRUB_TERMS` or a gitignored `.scrub-terms`.
+- **Publishability scans flagged gitignored files.** They now scan only git-tracked files,
+  since nothing else can be published.
+
+## [0.2.0] - 2026-12-08
+
+### Added
+- Outcome ledger: `log`, `search`, `list`, `thread --section`, with `--evidence` required.
+- Runnable tool library: `tool search`, `add`, `run`, `list`, with `--returned` required.
+- Stop-hook gate, observe-only by default, `RECEIPTS_ENFORCE=1` to arm, `skip` to excuse.
+- `SessionStart` recall hook and the Claude Code skill.
+- Reversible installer; integration test suite; clean-room scrub check.
+
+## [0.1.0] - 2026-12-08
+
+### Added
+- First public release: the CLI, the skill, the hooks, examples, and the pitch.

@@ -6,11 +6,19 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/ertanuj96/receipts/actions/workflows/ci.yml"><img src="https://github.com/ertanuj96/receipts/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
+  <img src="https://img.shields.io/badge/bash-3.2%2B-blue" alt="bash 3.2+">
+  <img src="https://img.shields.io/badge/deps-git%20%2B%20jq-lightgrey" alt="deps: git + jq">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
+</p>
+
+<p align="center">
   <a href="#install">Install</a> ·
   <a href="#the-three-things">What it does</a> ·
   <a href="#why-not-just-a-memory-tool">Why not a memory tool</a> ·
+  <a href="docs/adr/">Decisions</a> ·
   <a href="ROADMAP.md">Roadmap</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 ---
@@ -81,13 +89,33 @@ a new script is unregistered. Memory you have to *remember* to write is memory y
 git clone https://github.com/ertanuj96/receipts.git && cd receipts && ./install.sh
 ```
 
-It prints every path it touches and backs up anything it edits. Undo all of it:
+That's the whole setup. It links the CLI, installs the Claude Code skill, and **wires the
+hooks itself** — printing every path it touches.
+
+The hook wiring is **additive and idempotent**, which matters because that file probably
+isn't empty:
+
+- your existing hooks are **preserved**, never replaced — it appends, it doesn't rewrite
+  the `hooks` block
+- running it twice adds nothing
+- it backs the file up first, and **refuses to touch it** if it isn't valid JSON
+- it needs `jq`; without it, it prints what to add instead of hand-editing your JSON
+
+Skip it, or undo everything:
+
+```bash
+./install.sh --no-hooks
+```
 
 ```bash
 ./install.sh --uninstall
 ```
 
-Enforcement is **observe-only** until you ask for it — watch what it *would* block first, then:
+`--uninstall` surgically removes **only** receipts' own hook entries — every other tool's
+hooks stay exactly where they were. Your ledger is never deleted.
+
+Enforcement is **observe-only** until you ask for it, so wiring the hooks can't block work
+you're already doing. Watch what it *would* block first, then:
 
 ```bash
 export RECEIPTS_ENFORCE=1
@@ -219,6 +247,17 @@ happily beside them. Use this when your real cost isn't *forgetting the codebase
 Early — `v0.1`, interfaces may move. The engine is extracted from a private system run daily for
 ~6 months against live anti-bot targets, where re-running a failed bypass costs real money. That
 is exactly how these ideas got sharp. Issues and arguments welcome.
+
+## Docs
+
+- **[Architecture decisions](docs/adr/)** — 13 ADRs, each with the evidence that forced it
+  and the alternatives that lost. If you're wondering *why* something works the way it does,
+  start here.
+- **[Roadmap](ROADMAP.md)** — what's shipped, what's next, and the explicit non-goals.
+- **[Changelog](CHANGELOG.md)**
+- **[Contributing](CONTRIBUTING.md)** — the hard constraints, and how to run the suite.
+- **[Security](SECURITY.md)** — exactly what this touches on your machine, and the honest
+  limits of secret redaction.
 
 ## License
 

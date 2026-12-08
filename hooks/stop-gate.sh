@@ -13,6 +13,11 @@ mkdir -p "$STATE"
 payload="$(cat 2>/dev/null || true)"
 sid="$(printf '%s' "$payload" \
   | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+# Fall back to the id SessionStart recorded, then to the shared default, so the
+# gate and the CLI cannot disagree about which session this is.
+if [ -z "$sid" ] && [ -f "$STATE/current-session" ]; then
+  sid="$(head -1 "$STATE/current-session" 2>/dev/null | tr -d '[:space:]')"
+fi
 [ -n "$sid" ] || sid="default"
 
 # Already showed its receipts, or was explicitly excused.

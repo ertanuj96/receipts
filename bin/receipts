@@ -8,7 +8,7 @@
 # Portable to macOS bash 3.2: no mapfile, no associative arrays.
 set -uo pipefail
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
 LEDGER="$RHOME/ledger"
 TOOLS="$RHOME/tools"
@@ -28,12 +28,31 @@ author() {
   printf '%s' "${a:-unknown}"
 }
 
-# Commit to the shared ledger even on a machine with no global git identity,
-# so `team` works for someone who has never configured git.
-ledger_commit() {
-  em="$(git config user.email 2>/dev/null)"; [ -n "$em" ] || em="receipts@localhost"
-  git -C "$RHOME" -c user.name="$(author)" -c user.email="$em" commit "$@"
+# Which agent session is this? The Stop gate reads session_id out of the hook
+# payload, but the CLI is invoked separately and cannot see that payload — so the
+# SessionStart hook drops the id here and both sides agree on it. Without this the
+# gate nags a session that DID log, which is the fastest way to get itself disabled.
+session_id() {
+  if [ -n "${RECEIPTS_SESSION:-}" ]; then printf '%s' "$RECEIPTS_SESSION"; return; fi
+  if [ -f "$STATE/current-session" ]; then
+    s="$(head -1 "$STATE/current-session" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$s" ] && { printf '%s' "$s"; return; }
+  fi
+  printf 'default'
 }
+
+# Every git call against the shared ledger goes through here, because two things
+# bite otherwise and both only show up on someone else's machine:
+#   1. No global git identity (fresh CI runner, fresh container) -> `pull` cannot
+#      create its MERGE commit and the sync silently does nothing.
+#   2. A non-fast-forward `pull` opens $EDITOR for the merge message and HANGS
+#      forever. Observed: a 15-minute wedged test run, and a red CI job.
+ledger_git() {
+  em="$(git config user.email 2>/dev/null)"; [ -n "$em" ] || em="receipts@localhost"
+  GIT_MERGE_AUTOEDIT=no GIT_TERMINAL_PROMPT=0 \
+    git -C "$RHOME" -c user.name="$(author)" -c user.email="$em" "$@"
+}
+ledger_commit() { ledger_git commit "$@"; }
 
 # --------------------------------------------------------------------- redaction
 # Nothing reaches disk before passing through here. A ledger's whole job is to
@@ -111,7 +130,7 @@ cmd_log() {
 
   approach="$(redact "$approach")"; evidence="$(redact "$evidence")"; tags="$(redact "$tags")"
   row="$(append_row "$f" "$outcome" "$approach" "$evidence" "$tags")"
-  touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
+  touch "$STATE/logged.$(session_id)"
   printf 'receipts: recorded in %s\n  %s\n' "$f" "$row"
 }
 
@@ -298,7 +317,7 @@ cmd_import() {
     printf 'receipts: imported %s file(s): %s new thread(s), %s row(s), %s line(s) left as narrative.\n' \
       "$n_files" "$n_threads" "$n_rows" "$n_narr"
     printf '  rows are tagged "%s" — second-hand until you re-verify them.\n' "$tag"
-    touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
+    touch "$STATE/logged.$(session_id)"
   fi
 }
 
@@ -350,10 +369,10 @@ EOF
       else
         printf 'receipts: nothing local to commit\n'
       fi
-      # merge (not rebase) so the union driver applies
+      # merge (not rebase) so the union driver applies; --no-edit or it waits on $EDITOR
       if git -C "$RHOME" remote get-url origin >/dev/null 2>&1; then
-        git -C "$RHOME" pull --no-rebase -q origin "$br" 2>&1 | tail -2
-        git -C "$RHOME" push -q origin "$br" 2>&1 | tail -2
+        ledger_git pull --no-rebase --no-edit -q origin "$br" 2>&1 | tail -2
+        ledger_git push -q origin "$br" 2>&1 | tail -2
         printf 'receipts: synced with origin/%s\n' "$br"
       else
         printf 'receipts: no origin remote set\n' >&2
@@ -420,7 +439,7 @@ author: $(author)
 entry: $(basename "$file")
 EOF
       printf 'receipts: registered tool %s (%s)\n' "$n" "$d"
-      touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
+      touch "$STATE/logged.$(session_id)"
       ;;
     run)
       name="${1:-}"; shift || true
@@ -450,7 +469,7 @@ cmd_skip() {
     esac
   done
   [ -n "$reason" ] || die "skip: --reason is required"
-  ensure; touch "$STATE/skip.${RECEIPTS_SESSION:-default}"
+  ensure; touch "$STATE/skip.$(session_id)"
   printf 'receipts: gate skipped for this session (%s)\n' "$reason"
 }
 

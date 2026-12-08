@@ -1,0 +1,81 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v0.3.0)'
+        required: true
+
+permissions:
+  contents: write   # needed to create the release
+
+jobs:
+  verify:
+    name: verify before releasing
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: integration suite
+        run: ./tests/run-tests.sh
+      - name: clean-room scrub
+        run: ./tests/scrub-check.sh
+
+  release:
+    name: publish release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: resolve tag
+        id: tag
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          [ -n "$TAG" ] || TAG="${GITHUB_REF#refs/tags/}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "releasing $TAG"
+
+      - name: version matches the CLI
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          CLI="v$(./bin/receipts --version | awk '{print $2}')"
+          echo "tag=$TAG cli=$CLI"
+          [ "$TAG" = "$CLI" ] || {
+            echo "::error::tag $TAG does not match bin/receipts VERSION ($CLI)"
+            exit 1
+          }
+
+      - name: notes from CHANGELOG
+        id: notes
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="${TAG#v}" '
+              $0 ~ "^## \\[?"tag"\\]?" {f=1; next}
+              f && /^## / {exit}
+              f {print}
+            ' CHANGELOG.md > notes.md
+          fi
+          [ -s notes.md ] || printf 'See CHANGELOG.md for details.\n' > notes.md
+          echo "--- release notes ---"; cat notes.md
+
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          gh release create "$TAG" \
+            --title "receipts $TAG" \
+            --notes-file notes.md \
+            --verify-tag

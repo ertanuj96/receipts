@@ -7,9 +7,12 @@
 #   ./tests/scrub-check.sh
 #   SCRUB_TERMS="acme internal-repo you@work.example" ./tests/scrub-check.sh
 #
-# It scans only files that git TRACKS, because those are the only files that
-# ever get published. A gitignored local file is not a leak, and treating it as
-# one makes the check cry wolf until people stop running it.
+# It scans every file that WOULD be published — tracked files plus new files that
+# are not gitignored. Tracked-only was the first version and it was blind to new
+# files, which is the normal state of whatever you are about to commit: an ADR
+# containing a work email passed this check while sitting untracked.
+# A gitignored local file is not a leak, and treating it as one makes the check
+# cry wolf until people stop running it.
 #
 # tests/ is excluded from the SECRET scan (not the identifier scan): the test
 # suite must contain deliberately fake credentials to prove redaction works.
@@ -31,7 +34,8 @@ SEC="$(mktemp -t scrubsec.XXXXXX)"
 trap 'rm -f "$ALL" "$SEC" "$ALL.tmp"' EXIT
 
 if git rev-parse --git-dir >/dev/null 2>&1; then
-  git ls-files > "$ALL"
+  # --cached --others --exclude-standard == exactly what `git add -A && push` publishes
+  git ls-files --cached --others --exclude-standard > "$ALL"
 else
   find . -type f -not -path './.git/*' | sed 's|^\./||' > "$ALL"
 fi
@@ -53,7 +57,8 @@ scan() { # scan <label> <ere> <file-list>
 }
 
 printf '\n== scrub check ==\n'
-printf 'scanning %s tracked file(s)\n\n' "$(wc -l < "$ALL" | tr -d ' ')"
+printf 'scanning %s file(s) that would be published (tracked + new, minus ignored)\n\n' \
+  "$(wc -l < "$ALL" | tr -d ' ')"
 
 printf -- '-- real secrets (tests/ excluded: synthetic fixtures)\n'
 scan "no github/gitlab tokens"   '(gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{15,})'      "$SEC"

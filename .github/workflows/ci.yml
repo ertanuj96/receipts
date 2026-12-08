@@ -4,22 +4,57 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Least privilege: nothing here needs to write to the repo.
+permissions:
+  contents: read
+
+# A new push supersedes an in-flight run for the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  lint:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          # -S error gates the build on real bugs. Style/info findings are
+          # printed for humans but do not fail CI, so the gate keeps meaning
+          # something instead of being disabled the first time it nags.
+          shellcheck -S style -x bin/receipts install.sh hooks/*.sh tests/*.sh \
+            examples/tools/*/*.sh || true
+          echo "--- gating on errors only ---"
+          shellcheck -S error -x bin/receipts install.sh hooks/*.sh tests/*.sh \
+            examples/tools/*/*.sh
+
   tests:
     name: tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # The suite runs in seconds. A minute-scale cap means a hang fails fast
+    # instead of burning the 6-hour default — learned the hard way when a
+    # `git pull` waiting on $EDITOR wedged a run for 15 minutes.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # macOS ships bash 3.2; Ubuntu ships bash 5. The CLI must work on both,
-        # which is why there are no arrays or `mapfile` in it.
+        # macOS ships bash 3.2, Ubuntu ships bash 5. The CLI must work on both,
+        # which is why it contains no arrays, no mapfile and no ${x^^}.
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
-      - name: bash version
-        run: bash --version | head -1
+      - name: environment
+        run: |
+          bash --version | head -1
+          git --version
+          jq --version
 
       - name: syntax check every script
         run: |
@@ -28,24 +63,46 @@ jobs:
             bash -n "$f" && echo "ok  $f"
           done
 
-      - name: test suite
+      - name: integration suite
+        # Deliberately runs with NO git identity, which is what a fresh runner
+        # or container looks like. A green local run that depends on your own
+        # ~/.gitconfig proves nothing.
         run: ./tests/run-tests.sh
 
-      - name: installer runs clean, and uninstall reverses it
+      - name: installer round-trip (install, use, uninstall)
         run: |
           ./install.sh
           export PATH="$HOME/.local/bin:$PATH"
           receipts doctor
-          receipts log --thread ci --approach "ci smoke" --outcome pass --evidence "exit 0 on ${{ matrix.os }}"
+          receipts log --thread ci --approach "ci smoke" --outcome pass \
+            --evidence "exit 0 on ${{ matrix.os }}, bash $(bash --version | head -1 | awk '{print $4}')"
           receipts search "ci smoke"
+          receipts resume
           ./install.sh --uninstall
           test ! -e "$HOME/.local/bin/receipts" && echo "uninstall removed the CLI"
           test ! -d "$HOME/.claude/skills/receipts" && echo "uninstall removed the skill"
 
+      - name: hooks were unwired cleanly
+        run: |
+          test -f "$HOME/.claude/settings.json" || { echo "no settings.json, nothing to check"; exit 0; }
+          jq -e '[(.hooks // {})[] | .[]? | (.hooks // [])[]?.command]
+                 | map(select(test("receipts/hooks"))) | length == 0' \
+            "$HOME/.claude/settings.json"
+
   scrub:
     name: clean-room scrub
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: no secrets, no private-origin identifiers
         run: ./tests/scrub-check.sh
+      - name: no work identity in commit metadata
+        run: |
+          # Content can be clean while the author field leaks. It has happened.
+          git log --all --pretty='%an <%ae>' | sort -u
+          if git log --all --pretty='%ae' | sort -u | grep -vE '(users\.noreply\.github\.com|noreply@anthropic\.com)$'; then
+            echo "::error::a commit author email is not a noreply address"
+            exit 1
+          fi
+          echo "all commit authors use noreply addresses"
