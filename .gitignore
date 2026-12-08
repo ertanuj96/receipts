@@ -13,6 +13,9 @@ Thumbs.db
 .vscode/
 *.swp
 
+# your own private-origin scrub terms — supplying them must not publish them
+.scrub-terms
+
 # never, under any circumstances
 .env
 .env.*
