@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# receipts — your coding agent has to show its receipts.
+#
+# A pass/fail ledger of what was tried, a library of reusable scripts, and a gate
+# that won't let an agent finish without recording the outcome.
+#
+# Everything is plain markdown under $RECEIPTS_HOME (default ~/.receipts).
+set -uo pipefail
+
+VERSION="0.1.0"
+RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
+LEDGER="$RHOME/ledger"
+TOOLS="$RHOME/tools"
+STATE="$RHOME/state"
+
+die()  { printf 'receipts: %s\n' "$*" >&2; exit 2; }
+ensure(){ mkdir -p "$LEDGER" "$TOOLS" "$STATE"; }
+today(){ date +%F; }
+slug() { printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr ' _' '-' | tr -cd 'a-z0-9.-'; }
+
+# ---------------------------------------------------------------- thread files
+# A thread file is BOTH views of one effort: narrative for humans, plus a
+# ledger section of structured rows for queries. "Attempts" is kept last so a
+# new row is a plain append.
+scaffold_thread() {
+  local f="$1" name="$2"
+  cat > "$f" <<EOF
+# $name
+
+**Last updated:** $(today)
+**Status:** ACTIVE
+
+## Scope
+What this effort is, and any constraint that must outlive this session.
+
+## Resume here
+The literal next step a fresh session should take.
+
+## Attempts (ledger)
+EOF
+}
+
+# ------------------------------------------------------------------------ log
+cmd_log() {
+  local thread="" approach="" outcome="" evidence="" tags=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --thread)   thread="${2:-}";   shift 2 ;;
+      --approach) approach="${2:-}"; shift 2 ;;
+      --outcome)  outcome="${2:-}";  shift 2 ;;
+      --evidence) evidence="${2:-}"; shift 2 ;;
+      --tags)     tags="${2:-}";     shift 2 ;;
+      *) die "log: unknown flag '$1'" ;;
+    esac
+  done
+  [ -n "$thread" ]   || die "log: --thread is required"
+  [ -n "$approach" ] || die "log: --approach is required"
+  case "$outcome" in
+    pass|fail) : ;;
+    *) die "log: --outcome must be 'pass' or 'fail' (got '${outcome:-}')" ;;
+  esac
+  # Evidence is the whole point: the number or the log line, not an adjective.
+  [ -n "$evidence" ] || die "log: --evidence is required — the number or the log line, not 'it worked'"
+
+  ensure
+  local s; s="$(slug "$thread")"
+  local f="$LEDGER/$s.md"
+  [ -f "$f" ] || scaffold_thread "$f" "$thread"
+  grep -q '^## Attempts (ledger)' "$f" || printf '\n## Attempts (ledger)\n' >> "$f"
+
+  local row="- [$(printf '%s' "$outcome" | tr '[:lower:]' '[:upper:]')] $(today) · ${approach} — ${evidence}"
+  [ -n "$tags" ] && row="$row · tags: $tags"
+  printf '%s\n' "$row" >> "$f"
+
+  # mark this session as having shown its receipts (the Stop gate reads this)
+  touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
+
+  printf 'receipts: recorded in %s\n' "$f"
+  printf '  %s\n' "$row"
+}
+
+# --------------------------------------------------------------------- search
+cmd_search() {
+  [ $# -gt 0 ] || die "search: need a query"
+  ensure
+  local q="$*" hits=0
+  shopt -s nullglob
+  for f in "$LEDGER"/*.md; do
+    local t; t="$(basename "$f" .md)"
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      printf '  %-22s %s\n' "$t" "$line"
+      hits=$((hits+1))
+    done < <(grep -i -- "$q" "$f" 2>/dev/null | grep '^- \[' || true)
+  done
+  shopt -u nullglob
+  if [ "$hits" -eq 0 ]; then
+    printf 'receipts: no prior attempt matching "%s" — this is new ground.\n' "$q"
+  else
+    printf '\n%s prior attempt(s). You may already have paid for this.\n' "$hits"
+  fi
+}
+
+# ----------------------------------------------------------------------- list
+cmd_list() {
+  ensure
+  shopt -s nullglob
+  local any=0
+  for f in "$LEDGER"/*.md; do
+    any=1
+    local t p fl
+    t="$(basename "$f" .md)"
+    p="$(grep -c '^- \[PASS\]' "$f" 2>/dev/null)";  p="${p:-0}"
+    fl="$(grep -c '^- \[FAIL\]' "$f" 2>/dev/null)"; fl="${fl:-0}"
+    printf '  %-28s  pass:%-4s fail:%-4s\n' "$t" "$p" "$fl"
+  done
+  shopt -u nullglob
+  [ "$any" -eq 1 ] || printf 'receipts: no threads yet. Start with: receipts log --thread <name> ...\n'
+}
+
+# --------------------------------------------------------------------- thread
+cmd_thread() {
+  local s="" section=""
+  s="$(slug "${1:-}")"; shift || true
+  [ -n "$s" ] || die "thread: need a thread slug (see: receipts list)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --section) section="${2:-}"; shift 2 ;;
+      *) die "thread: unknown flag '$1'" ;;
+    esac
+  done
+  local f="$LEDGER/$s.md"
+  [ -f "$f" ] || die "thread: no such thread '$s'"
+  if [ -z "$section" ]; then
+    while IFS= read -r l; do printf '%s\n' "$l"; done < "$f"
+  else
+    # section-level recall: return ONE section, not the whole file
+    awk -v want="$section" '
+      /^## / { inside = (index(tolower($0), tolower(want)) > 0) }
+      inside { print }
+    ' "$f"
+  fi
+}
+
+# ----------------------------------------------------------------------- tool
+cmd_tool() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    search)
+      [ $# -gt 0 ] || die "tool search: need a query"
+      ensure; local q="$*" hits=0
+      shopt -s nullglob
+      for d in "$TOOLS"/*/; do
+        local n; n="$(basename "$d")"
+        if grep -qi -- "$q" "$d/TOOL.md" 2>/dev/null || printf '%s' "$n" | grep -qi -- "$q"; then
+          printf '  %s\n' "$n"
+          grep -E '^(usage|deps|returned|question):' "$d/TOOL.md" 2>/dev/null | sed 's/^/    /'
+          hits=$((hits+1))
+        fi
+      done
+      shopt -u nullglob
+      [ "$hits" -eq 0 ] && printf 'receipts: no existing tool matches "%s" — safe to write one (then register it).\n' "$q"
+      ;;
+    add)
+      local file="${1:-}"; shift || true
+      [ -f "$file" ] || die "tool add: '$file' is not a file"
+      local name="" desc="" usage="" deps="" returned=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --name)     name="${2:-}";     shift 2 ;;
+          --desc)     desc="${2:-}";     shift 2 ;;
+          --usage)    usage="${2:-}";    shift 2 ;;
+          --deps)     deps="${2:-}";     shift 2 ;;
+          --returned) returned="${2:-}"; shift 2 ;;
+          *) die "tool add: unknown flag '$1'" ;;
+        esac
+      done
+      [ -n "$name" ]     || die "tool add: --name is required"
+      [ -n "$returned" ] || die "tool add: --returned is required — what it ACTUALLY returned when it ran"
+      ensure
+      local n d; n="$(slug "$name")"; d="$TOOLS/$n"
+      mkdir -p "$d"; cp "$file" "$d/$(basename "$file")"; chmod +x "$d/$(basename "$file")" 2>/dev/null || true
+      cat > "$d/TOOL.md" <<EOF
+# $n
+
+question: ${desc:-what question this answers}
+usage: ${usage:-$n}
+deps: ${deps:-none}
+returned: $returned
+validated: $(today)
+entry: $(basename "$file")
+EOF
+      printf 'receipts: registered tool %s (%s)\n' "$n" "$d"
+      touch "$STATE/logged.${RECEIPTS_SESSION:-default}"
+      ;;
+    run)
+      local name="${1:-}"; shift || true
+      [ -n "$name" ] || die "tool run: need a tool name"
+      local n d entry; n="$(slug "$name")"; d="$TOOLS/$n"
+      [ -d "$d" ] || die "tool run: no such tool '$n'"
+      entry="$(grep '^entry:' "$d/TOOL.md" 2>/dev/null | head -1 | sed 's/^entry:[[:space:]]*//')"
+      [ -n "$entry" ] || die "tool run: '$n' has no entry file"
+      [ "${1:-}" = "--" ] && shift
+      exec "$d/$entry" "$@"
+      ;;
+    list)
+      ensure; shopt -s nullglob
+      for d in "$TOOLS"/*/; do printf '  %s\n' "$(basename "$d")"; done
+      shopt -u nullglob
+      ;;
+    *) die "tool: use 'search', 'add', 'run' or 'list'" ;;
+  esac
+}
+
+# ----------------------------------------------------------------------- skip
+cmd_skip() {
+  local reason=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) reason="${2:-}"; shift 2 ;;
+      *) die "skip: unknown flag '$1'" ;;
+    esac
+  done
+  [ -n "$reason" ] || die "skip: --reason is required"
+  ensure
+  touch "$STATE/skip.${RECEIPTS_SESSION:-default}"
+  printf 'receipts: gate skipped for this session (%s)\n' "$reason"
+}
+
+# --------------------------------------------------------------------- doctor
+cmd_doctor() {
+  ensure
+  local threads tools enforce
+  threads="$(ls -1 "$LEDGER"/*.md 2>/dev/null | wc -l | tr -d ' ')"
+  tools="$(ls -1d "$TOOLS"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+  enforce="${RECEIPTS_ENFORCE:-0}"
+  printf 'receipts %s\n' "$VERSION"
+  printf '  home:        %s\n' "$RHOME"
+  printf '  threads:     %s\n' "$threads"
+  printf '  tools:       %s\n' "$tools"
+  printf '  enforcement: %s\n' "$([ "$enforce" = "1" ] && echo 'ENFORCE (blocks)' || echo 'observe only')"
+  printf '  skill:       %s\n' "$([ -d "$HOME/.claude/skills/receipts" ] && echo installed || echo 'not installed')"
+  printf '  cli on PATH: %s\n' "$(command -v receipts >/dev/null 2>&1 && echo yes || echo no)"
+}
+
+usage() {
+  cat <<'EOF'
+receipts — your coding agent has to show its receipts.
+
+  receipts log --thread <t> --approach "..." --outcome pass|fail --evidence "..." [--tags a,b]
+  receipts search <query>                 what was already tried, and what happened
+  receipts list                           all threads, with pass/fail counts
+  receipts thread <slug> [--section "H"]  one thread, or just one section of it
+  receipts tool search <query>            find a script before writing one
+  receipts tool add <file> --name N --returned "..." [--usage U] [--deps D] [--desc T]
+  receipts tool run <name> [-- args...]
+  receipts tool list
+  receipts skip --reason "..."            let this session past the gate
+  receipts doctor
+
+Storage: $RECEIPTS_HOME (default ~/.receipts), plain markdown.
+Gate: observe-only unless RECEIPTS_ENFORCE=1.
+EOF
+}
+
+case "${1:-}" in
+  log)      shift; cmd_log "$@" ;;
+  search)   shift; cmd_search "$@" ;;
+  list)     shift; cmd_list "$@" ;;
+  thread)   shift; cmd_thread "$@" ;;
+  tool)     shift; cmd_tool "$@" ;;
+  skip)     shift; cmd_skip "$@" ;;
+  doctor)   shift; cmd_doctor "$@" ;;
+  -v|--version) printf 'receipts %s\n' "$VERSION" ;;
+  ''|-h|--help) usage ;;
+  *) die "unknown command '$1' (try: receipts --help)" ;;
+esac

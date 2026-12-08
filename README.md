@@ -1,0 +1,164 @@
+<h1 align="center">receipts</h1>
+
+<p align="center">
+  <b>Your coding agent has to show its receipts.</b><br>
+  It keeps re-running the experiment that already failed. <code>receipts</code> makes it check first — and won't let it finish without writing down what happened.
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#the-three-things">What it does</a> ·
+  <a href="#why-not-just-a-memory-tool">Why not a memory tool</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
+
+---
+
+## The problem
+
+Your agent is brilliant and has no scar tissue.
+
+```
+Mon   agent: "let's try bumping the pool size to 64"  → failed, p99 got worse
+Wed   agent: "let's try bumping the pool size to 64"  → failed, p99 got worse
+Fri   agent: "I'll write a quick script to audit duplicates"
+            ...that script already exists. Twice. From Monday and Wednesday.
+```
+
+Every session starts at zero. Every teammate starts at zero. The dead end you burned a day
+disproving is, to the next session, an exciting new idea.
+
+Memory tools fix **recall** — they remember facts about your repo. Not one of them remembers
+**what you tried and what happened.** That's a different thing, and it's the expensive one.
+
+## The three things
+
+### 1. A pass/fail outcome ledger
+
+Every non-trivial attempt is a row, not a vibe:
+
+```
+{ thread, approach, outcome: pass | fail, evidence, date, tags }
+```
+
+```console
+$ receipts search "pool size"
+
+  db-pool   FAIL  2026-11-03
+    approach:  pool size 64
+    evidence:  p99 1.9s -> 3.4s, 12% timeouts
+
+  1 prior attempt. You already paid for this one.
+```
+
+`evidence` is the point. **The number or the log line** — never "it didn't work well."
+
+### 2. A runnable tool library
+
+The probes, audits and one-off harnesses your agent writes get registered with what they're
+for, how to run them, and **what they actually returned when they ran.** Next time it searches
+before it writes.
+
+```console
+$ receipts tool search "duplicate"
+  mongo-dupe-audit   —  count duplicate orders by key
+    usage:     mongo-dupe-audit <collection>
+    returned:  4,812 dupes in orders (2026-11-03)
+```
+
+### 3. Enforcement — the part nobody else does
+
+A Stop-hook gate: the agent **cannot call it done** while a substantive attempt is unlogged or
+a new script is unregistered. Memory you have to *remember* to write is memory you don't have.
+
+> **The loop:** enforced write of the outcome → context becomes disposable → auto-resume.
+> Clearing or compacting costs you nothing, *because the write already happened.*
+
+## Install
+
+```bash
+git clone https://github.com/ertanuj96/receipts.git && cd receipts && ./install.sh
+```
+
+It prints every path it touches and backs up anything it edits. Undo all of it:
+
+```bash
+./install.sh --uninstall
+```
+
+Enforcement is **observe-only** until you ask for it — watch what it *would* block first, then:
+
+```bash
+export RECEIPTS_ENFORCE=1
+```
+
+## Usage
+
+```bash
+receipts log --thread db-pool --approach "pool size 64" --outcome fail --evidence "p99 1.9s -> 3.4s, 12% timeouts"
+```
+
+```bash
+receipts search "pool size"
+```
+
+```bash
+receipts list
+```
+
+```bash
+receipts thread db-pool --section "Resume here"
+```
+
+```bash
+receipts tool add ./audit-dupes.sh --name mongo-dupe-audit --usage "mongo-dupe-audit <coll>" --returned "4,812 dupes in orders"
+```
+
+```bash
+receipts doctor
+```
+
+Everything is plain markdown under `$RECEIPTS_HOME` (default `~/.receipts`). Git it, sync it,
+grep it, delete it. No server, no database you can't read, no lock-in.
+
+## Does it replace checkpoints?
+
+No — it's two views of one effort. The **thread file** stays a human-readable narrative with a
+`Resume here` section (that's what a fresh session reads). The **ledger** is the structured,
+queryable index of attempts inside it. One `receipts log` writes both, because if logging were
+double work, the gate would just be something you learn to resent.
+
+## Why not just a memory tool?
+
+Honest comparison. The three right-hand columns are the entire reason this exists:
+
+| | Recall / observations | Runnable tool library | Enforced (can't skip) | Pass/fail outcome ledger |
+|---|:---:|:---:|:---:|:---:|
+| Built-in agent memory (Claude · Codex · Copilot) | ✅ | ❌ | ❌ | ❌ |
+| claude-mem | ✅ | ❌ | ❌ | ❌ |
+| agentmemory | ✅ | ❌ | ❌ | ❌ |
+| ai-memory | ✅ | ❌ | ❌ | ❌ |
+| **receipts** | ✅ | **✅** | **✅** | **✅** |
+
+If you want great general-purpose recall, use one of those — they're good, and `receipts` sits
+happily beside them. Use this when your real cost isn't *forgetting the codebase*, it's
+**repeating work you already paid for.**
+
+## Design principles
+
+1. **Store the result, not the intent.** "p99 1.9s → 3.4s", never "it didn't work well."
+2. **Disproofs are first-class.** An unrecorded dead end gets rediscovered as a bright idea.
+3. **Recall is a ritual the harness enforces,** not a doc you hope somebody reads.
+4. **Fetch the slice, not the file.** Context is the scarce resource — return sections, not transcripts.
+5. **Plain text, no lock-in.** If this tool dies, you still have everything it ever learned.
+
+## Status
+
+Early — `v0.1`, interfaces may move. The engine is extracted from a private system run daily for
+~6 months against live anti-bot targets, where re-running a failed bypass costs real money. That
+is exactly how these ideas got sharp. Issues and arguments welcome.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

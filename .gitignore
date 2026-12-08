@@ -1,0 +1,22 @@
+# receipts never commits anyone's actual knowledge base or runtime state
+.receipts/
+state/
+*.local
+*.log
+*.bak
+*.bak-receipts
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# never, under any circumstances
+.env
+.env.*
+*.pem
+*.key
+secrets*
+credentials*
