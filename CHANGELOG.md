@@ -4,6 +4,12 @@ All notable changes to `receipts`. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow semver, and while the
 project is `0.x` the interfaces may still move.
 
+> **`v0.3.0` is the first tagged release.** `0.1.0` and `0.2.0` were development milestones
+> on `main` — never tagged, never released. They are listed below for history only, and
+> deliberately not backfilled: CI was failing at both of those commits, and `team sync`
+> could hang indefinitely or silently do nothing. Publishing them as releases would tell
+> people a broken build was safe to install.
+
 ## [0.3.0] - 2026-12-09
 
 The release that makes the hooks actually work, and the team ledger actually shareable.
@@ -53,7 +59,10 @@ The release that makes the hooks actually work, and the team ledger actually sha
 - **Publishability scans flagged gitignored files.** They now scan only git-tracked files,
   since nothing else can be published.
 
-## [0.2.0] - 2026-12-08
+## [0.2.0] - 2026-12-08 — *never released (CI red)*
+
+CI failed at this commit: `team sync` hung on `$EDITOR` and silently no-op'd without a git
+identity. Kept here for history.
 
 ### Added
 - Outcome ledger: `log`, `search`, `list`, `thread --section`, with `--evidence` required.
@@ -62,7 +71,10 @@ The release that makes the hooks actually work, and the team ledger actually sha
 - `SessionStart` recall hook and the Claude Code skill.
 - Reversible installer; integration test suite; clean-room scrub check.
 
-## [0.1.0] - 2026-12-08
+## [0.1.0] - 2026-12-08 — *never released (unverified)*
+
+The first commit. The installer had never been run, the hooks had never fired, and there was
+no secret redaction. Kept here for history.
 
 ### Added
-- First public release: the CLI, the skill, the hooks, examples, and the pitch.
+- The CLI, the skill, the hooks, examples, and the pitch.
