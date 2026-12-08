@@ -97,7 +97,7 @@ cmd_search() {
   if [ "$hits" -eq 0 ]; then
     printf 'receipts: no prior attempt matching "%s" — this is new ground.\n' "$q"
   else
-    printf '\n%s prior attempt(s). You may already have paid for this.\n' "$hits"
+    printf '\nYou already tried this: %s prior attempt(s). Read the evidence before re-running.\n' "$hits"
   fi
 }
 

@@ -166,5 +166,5 @@ MIT — see [LICENSE](LICENSE).
 ---
 
 <p align="center">
-  <b>If this saved you a headache, give it a star.</b> ⭐
+  <b>⭐ Star it the first time it says “you already tried this.”</b>
 </p>
