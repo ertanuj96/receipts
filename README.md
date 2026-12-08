@@ -162,3 +162,9 @@ is exactly how these ideas got sharp. Issues and arguments welcome.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+<p align="center">
+  <b>If this saved you a headache, give it a star.</b> ⭐
+</p>
