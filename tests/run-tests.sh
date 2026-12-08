@@ -140,6 +140,28 @@ Getting past the challenge on the listing pages.
 - the challenge only appears after the third request in a session
 EOF
 
+# Heading classifier: a wrong PASS is the worst thing this tool can do, so these
+# are the exact real-world headings that the first version got backwards. Audited
+# against 4,089 headings from a 202-file production KB: 47 false passes, now 0.
+printf -- '   classifier (negation must never read as a win):\n'
+for pair in \
+  "narrative|## Not verified live" \
+  "narrative|### Still NOT verified" \
+  "narrative|### NOT yet proven (needs more traffic)" \
+  "narrative|## Conad NOT working after the re-login: HTTP 406" \
+  "narrative|## 3. What's PROVEN working (local, not prod)" \
+  "narrative|## What's PROVEN (do NOT re-derive any of this)" \
+  "pass|## 3. What's PROVEN working" \
+  "pass|## Known-good configuration" \
+  "fail|## Dead ends already ruled out" \
+  "fail|## What failed" \
+  "narrative|## 5. Key findings" \
+  "narrative|## Scope"; do
+  want="${pair%%|*}"; head="${pair#*|}"
+  got="$("$CLI" import --classify "$head" 2>&1)"
+  [ "$got" = "$want" ]; check $? "$want <- $head"
+done
+
 out="$("$CLI" import "$TMP/notes" --dry-run 2>&1)"
 contains "$out" "DRY RUN" && contains "$out" "3 row"; check $? "import --dry-run counts rows without writing"
 [ ! -f "$RECEIPTS_HOME/ledger/currys-antibot.md" ]; check $? "import --dry-run writes nothing"

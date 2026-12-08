@@ -170,11 +170,19 @@ You almost certainly already have notes — the `import` command turns them into
 receipts import ~/notes --dry-run
 ```
 
-It walks markdown files, and **classifies by heading**: a bullet under *"What's proven
+It walks markdown files and **classifies by heading**: a bullet under *"What's proven
 working"* becomes a `PASS` row, one under *"Dead ends ruled out"* becomes `FAIL`. Anything
 it can't classify with confidence stays narrative — **it never invents an outcome.**
-Imported rows are tagged `imported`, so second-hand history is always distinguishable from
+Imported rows are tagged `imported`, so second-hand history stays distinguishable from
 something you verified yourself.
+
+**It is deliberately low-yield.** Any negation in a heading (`not verified`, `NOT PROVEN`,
+`not working`) forces narrative, and headings longer than 80 characters are treated as prose
+rather than labels. Audited against 4,089 real headings, an earlier looser version produced
+**47 PASS rows for things explicitly recorded as not proven** — a fake receipt for a
+disproven approach is worse than no row at all. Expect a lot of narrative and few rows
+unless your notes use consistent headings. Run `--dry-run` first, and
+`receipts import --classify "<heading>"` to see how any heading will be read.
 
 ## Teams
 

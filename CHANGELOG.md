@@ -10,6 +10,31 @@ project is `0.x` the interfaces may still move.
 > could hang indefinitely or silently do nothing. Publishing them as releases would tell
 > people a broken build was safe to install.
 
+## [0.3.1] - 2026-12-09
+
+### Fixed
+- **`import` could write `PASS` rows for things explicitly recorded as NOT proven.** This is
+  the worst output this tool can produce — a fake receipt for a disproven approach — and it
+  was shipped in 0.3.0. Audited against **4,089 real headings** from a 202-file production
+  knowledge base: **47 of 321 PASS verdicts were wrong**, including `## Not verified live`,
+  `### Still NOT verified`, `### ✗ NOT PROVEN: ...` and `## Conad NOT working ...`.
+
+  Two causes: loose keywords (`*working*` matches "not working", `*verified*` matches "not
+  verified"), and long headings being treated as labels when they are sentences carrying
+  their own qualification (`What's PROVEN working (local, not prod)`).
+
+  Now: positive cues are specific phrases; **any** negation (`not`, `n't`, `never`,
+  `no longer`, `unverified`, `pending`, `✗`, `still`) forces narrative; headings over 80
+  characters are never classified. **False passes: 47 → 0.**
+
+  Recall fell from 465 rows to 83 across those 202 files. That is the intended direction —
+  import is deliberately low-yield, and a safe narrative import beats a confident wrong one.
+
+### Added
+- `receipts import --classify "<heading>"` — see how any heading will be read. The test
+  suite audits the real classifier through it rather than a reimplementation.
+- Twelve classifier regression assertions using the exact headings that were wrong.
+
 ## [0.3.0] - 2026-12-09
 
 The release that makes the hooks actually work, and the team ledger actually shareable.

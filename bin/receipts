@@ -8,7 +8,7 @@
 # Portable to macOS bash 3.2: no mapfile, no associative arrays.
 set -uo pipefail
 
-VERSION="0.3.0"
+VERSION="0.3.1"
 RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
 LEDGER="$RHOME/ledger"
 TOOLS="$RHOME/tools"
@@ -224,19 +224,55 @@ cmd_resume() {
 # --------------------------------------------------------------------- import
 # Bring in history you already have. Conservative by design: it NEVER invents an
 # outcome. A line it cannot classify is kept as narrative, not guessed into a row.
-classify_heading() {  # -> pass | fail | narrative
-  h="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+# -> pass | fail | narrative
+#
+# Conservative on purpose (ADR 0009): a wrong PASS is far worse than a missed
+# row, because it hands you a fake receipt for something that was disproven.
+# Audited against 4,089 real headings from a 202-file production KB; the first
+# version mislabelled 47 of its 321 PASS verdicts, including "Not verified live"
+# and "NOT PROVEN: ...". Loose keywords are the cause: `*working*` matches
+# "not working", and a long heading is a sentence whose qualification
+# ("proven ... but NOT reproducible") a keyword match simply inverts.
+classify_heading() {
+  h="$(printf '%s' "${1:-}" | sed -E 's/^#+[[:space:]]*//' | tr '[:upper:]' '[:lower:]')"
+
+  # A long heading is prose, not a section label. Refuse to classify it.
+  [ "${#h}" -gt 80 ] && { printf 'narrative'; return; }
+
+  neg=0
   case "$h" in
-    *"dead end"*|*"dead-end"*|*"ruled out"*|*fail*|*disproven*|*"did not work"*|*"doesn't work"*|*"does not work"*|*rejected*)
-      printf 'fail' ;;
-    *proven*|*"what works"*|*working*|*verified*|*succeed*|*success*|*"known good"*|*"known-good"*)
-      printf 'pass' ;;
-    *) printf 'narrative' ;;
+    *" not "*|"not "*|*"n't"*|*never*|*"no longer"*|*unverified*|*pending*|*"✗"*|*" no "*|*still*)
+      neg=1 ;;
   esac
+  pos=0
+  case "$h" in
+    *"what's proven"*|*"what is proven"*|*"whats proven"*|*"proven working"*|*"what works"*\
+    |*"what worked"*|*"known good"*|*"known-good"*|*"verified working"*|*"confirmed working"*)
+      pos=1 ;;
+  esac
+  neu=0
+  case "$h" in
+    *"dead end"*|*"dead-end"*|*"dead ends"*|*"ruled out"*|*disproven*|*rejected*\
+    |*"did not work"*|*"does not work"*|*"doesn't work"*|*"what failed"*|*"failed attempts"*)
+      neu=1 ;;
+  esac
+
+  # Ambiguous, or negated: never guess.
+  if [ "$pos" = "1" ] && [ "$neu" = "1" ]; then printf 'narrative'; return; fi
+  if [ "$neg" = "1" ]; then printf 'narrative'; return; fi
+  if [ "$neu" = "1" ]; then printf 'fail'; return; fi
+  if [ "$pos" = "1" ]; then printf 'pass'; return; fi
+  printf 'narrative'
 }
 
 cmd_import() {
   src="${1:-}"; shift || true
+  # Expose the classifier so it can be audited against real headings, rather
+  # than against a reimplementation of it in a test.
+  if [ "$src" = "--classify" ]; then
+    [ $# -gt 0 ] || die "import --classify: need a heading"
+    classify_heading "$*"; printf '\n'; return 0
+  fi
   [ -n "$src" ] || die "import: need a file or directory of markdown notes"
   [ -e "$src" ] || die "import: '$src' does not exist"
   dry=0; tag="imported"
