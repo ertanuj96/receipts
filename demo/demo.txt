@@ -1,0 +1,23 @@
+
+# A session tries something, and writes down the number.
+$ receipts log --thread db-pool --approach "pool size 64" \
+     --outcome fail --evidence "p99 1.9s -> 3.4s, 12% timeouts"
+receipts: recorded in .receipts/ledger/db-pool.md
+  - [FAIL] 2026-12-09 · pool size 64 — p99 1.9s -> 3.4s, 12% timeouts · by: dev
+
+# Context gone — /clear, /compact, a new session. It reaches for it again.
+$ receipts log --thread db-pool --approach "raise the pool to 64" \
+     --outcome fail --evidence "p99 3.4s, 12% timeouts again"
+
+receipts: REPEAT — the ledger already has this approach:
+  [FAIL] 2026-12-09  66% match  (thread: db-pool)
+    pool size 64
+    evidence: p99 1.9s -> 3.4s, 12% timeouts
+    differs:  that row: size  |  yours: raise
+  -> you just re-paid for a known dead end.
+     Next time: receipts check "raise the pool to 64"
+
+receipts: recorded in .receipts/ledger/db-pool.md
+  - [FAIL] 2026-12-09 · raise the pool to 64 — p99 3.4s, 12% timeouts again · by: dev
+
+# Nobody searched. It said so anyway — and still recorded the row.

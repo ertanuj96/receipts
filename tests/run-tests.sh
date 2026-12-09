@@ -354,6 +354,35 @@ printf 'leaky.md\n' > "$SG/.gitignore"
 out="$(cd "$SG" && SCRUB_TERMS="ACME_INTERNAL_CODENAME" ./tests/scrub-check.sh 2>&1)"; rc=$?
 [ "$rc" = "0" ]; check $? "a gitignored file is correctly NOT treated as a leak"
 
+# ------------------------------------------------- the clip must stay true
+# The README's animated clip is rendered from demo/demo.sh's live output. If the
+# CLI's wording changes and nobody re-renders, the front page starts advertising
+# output the tool no longer produces — the exact failure this project is about.
+# demo/demo.txt is the committed transcript the SVG was built from; a fresh run
+# has to still match it. Dates are normalised, since every row carries today's.
+printf -- '\n-- the README clip still matches what the CLI prints\n'
+if [ -f "$HERE/demo/demo.sh" ] && [ -f "$HERE/demo/demo.txt" ]; then
+  norm() { sed -E $'s/\033\\[[0-9;]*[a-zA-Z]//g' | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}/DATE/g; s/[[:space:]]+$//'; }
+  ( DEMO_SPEED=0 bash "$HERE/demo/demo.sh" 2>&1 | norm ) > "$TMP/demo-fresh.txt"
+  norm < "$HERE/demo/demo.txt" > "$TMP/demo-committed.txt"
+  diff -q "$TMP/demo-fresh.txt" "$TMP/demo-committed.txt" >/dev/null 2>&1
+  check $? "demo/demo.txt matches a fresh run (else: ./demo/make-svg.sh)" \
+    "$(diff "$TMP/demo-committed.txt" "$TMP/demo-fresh.txt" 2>&1 | head -6)"
+
+  contains "$(cat "$HERE/demo/demo.txt")" "REPEAT"
+  check $? "the clip actually contains the repeat warning it advertises"
+
+  if [ -f "$HERE/demo/demo.svg" ]; then
+    # Rendered at opacity 1 with the animation hiding lines, never the reverse —
+    # otherwise a reduced-motion reader or a static rasteriser sees a blank
+    # terminal. Verified by rasterising with prefers-reduced-motion forced.
+    grep -q 'prefers-reduced-motion' "$HERE/demo/demo.svg"
+    check $? "the clip degrades to full text when animation is off"
+  fi
+else
+  printf '  \033[33mskip\033[0m demo assets not present\n'
+fi
+
 # --------------------------------------------------- no phone-home, ever
 # A closed-source team has to be able to prove where its ledger goes before it
 # will put one sentence of internal evidence in it. "Trust the README" is not an

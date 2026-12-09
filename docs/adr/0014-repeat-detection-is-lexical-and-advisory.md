@@ -87,12 +87,36 @@ output prints the difference and lets the reader decide in one glance:
   differs:  that row: residential  |  yours: datacenter
 ```
 
-**Real-data measurement is pending and this ADR will not claim a figure it has not seen.**
-The synthetic matrix passes, but every feature in this project so far has passed its own
-tests and then broken on first contact with real input, so the rates that matter —
-self-recognition on genuine attempt rows, and the share of unrelated real rows that get
-flagged — are being measured separately against an imported production knowledge base. The
-numbers land here when the probe reports them.
+**Measured against real data**, not fixtures — 530 attempt rows imported from a production
+knowledge base, scored by the shipped code:
+
+| | |
+|---|---|
+| rows imported | 530 |
+| self-recognition (row vs itself, through the real CLI) | **80/80 = 100%** |
+| unrelated real pairs flagged | **3 of 2,000 = 0.15%** |
+| flagged at ≥ 90% match | **0** |
+
+Two caveats, because the numbers are better than they look:
+
+- **The 100% is a pipeline check, not a cleverness check.** A row scored against itself is
+  100% overlap by construction. What it proves is that the real CLI, over a real imported
+  ledger, still recognises its own rows end to end — which is exactly what caught an earlier
+  broken measurement. It says nothing about paraphrases.
+- **It covered the first 80 of the 530 rows** (sorted, so a systematic slice rather than a
+  random sample); each call greps every thread file and the full sweep runs ~25 minutes.
+- The 0.15% is an upper bound on annoyance rather than on correctness: the sample pairs rows
+  from *different* efforts, where word overlap is least meaningful. Two rows inside one
+  thread are far likelier to be genuine near-duplicates, so a flag there is more often right
+  than this figure suggests.
+
+Honest footnote on how this number was arrived at: the first run of the probe was discarded
+because the probe itself was broken — its row-stripping left the ` · by:` / ` · tags:` tail
+attached, so it was scoring approach + evidence + author instead of the approach. A
+prediction of 3.05% had been written into that probe's header before it ran, and briefly
+cited here as measured. The real figure is 0.15%. The prediction was wrong by 20×, in the
+direction that would have made the feature look worse — which is its own argument for
+measuring rather than estimating.
 
 Covered by fifteen assertions, including the number guard (`valve 40` is not a repeat of
 `valve 12`), the shared-word floor, stdout staying clean while the warning goes to stderr,
