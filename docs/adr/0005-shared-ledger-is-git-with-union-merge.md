@@ -21,10 +21,15 @@ Union merge keeps **both sides' added lines**. Because rows are append-only and
 line-oriented ([0003](0003-one-file-two-views.md)), that is exactly the correct semantics:
 two people appending different attempts should both survive.
 
-Two constraints follow and are enforced:
+Three constraints follow and are enforced:
 
 - **`sync` merges, it does not rebase.** The union driver only applies on merge.
 - **The ledger lives on the default branch.** `sync` warns otherwise.
+- **`sync` allows unrelated histories.** Joining an existing team ledger means running
+  `team init` locally, which starts a fresh history; without this, the joiner's pull dies
+  with *"refusing to merge unrelated histories"* and their rows never leave their laptop.
+  For an append-only union-merged ledger, combining two histories is the correct outcome —
+  every row from both sides survives.
 
 ## Alternatives rejected
 
@@ -47,7 +52,17 @@ Two constraints follow and are enforced:
 
 ## Evidence
 
-Covered end to end against a local bare repo: `union merge keeps BOTH sides of a concurrent
-append`, plus `runtime state did not sync to the team repo`. That same test is the
-regression test for [0013](0013-ledger-git-calls-carry-identity-and-never-open-an-editor.md),
-where merging turned out to need a git identity and a suppressed editor.
+Covered against a local bare repo: `union merge keeps BOTH sides of a concurrent append`,
+`joining an existing ledger merges both histories, losing nothing`, and `runtime state did
+not sync to the team repo`. That first test is also the regression test for
+[0013](0013-ledger-git-calls-carry-identity-and-never-open-an-editor.md).
+
+**Proven against a real private GitHub remote** (`tests/manual-real-remote.sh`, 12/12):
+two writers both logged *without pulling first*, one pushed, the other pulled-merged-pushed,
+and both machines converged to byte-identical ledgers with two authors on the remote and no
+`state/` leak.
+
+A local bare repo was not enough. Three bugs in team mode survived a green local suite and
+were only found by using a real remote: `sync` reported success without checking pull or
+push, a first sync to an empty remote emitted a `fatal`, and **joining an existing ledger
+was impossible** — the most common team action of all.

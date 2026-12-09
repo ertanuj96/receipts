@@ -10,6 +10,34 @@ project is `0.x` the interfaces may still move.
 > could hang indefinitely or silently do nothing. Publishing them as releases would tell
 > people a broken build was safe to install.
 
+## [0.3.3] - 2026-12-09
+
+### Fixed
+- **You could not join an existing team ledger — the most common team action of all.**
+  The documented way for a second person to join is `receipts team init <url>` on their own
+  machine, which starts a fresh git history. The first `sync` then died with
+  `fatal: refusing to merge unrelated histories`, leaving the joiner with rows that never
+  left their laptop. `sync` now passes `--allow-unrelated-histories`: for an append-only
+  ledger merged with `union`, combining two histories is the correct outcome — every row
+  from both sides survives.
+- `team init` now says which situation you're in — *joining* a remote that already has a
+  ledger, or *starting* an empty one. They behave differently and used to look identical.
+
+### Added
+- **`tests/manual-real-remote.sh`** — proves two-writer union merge against a real remote.
+  Twelve checks: first sync, teammate clone, concurrent writes with neither side pulling,
+  convergence to identical ledgers, rows actually on the remote, no `state/` leak, and
+  `by:` attribution surviving the merge. Not in CI by design — it needs a real remote and
+  real credentials. Run it before any release touching team mode.
+- Local regression tests for the joiner path and for `team init`'s reporting, so CI catches
+  this class without a network.
+
+### Verified
+`12/12` against a real private GitHub remote: two writers logged without pulling first, one
+pushed, the other pulled-merged-pushed, both converged byte-identical, two authors on the
+remote, no `state/`. Three team-mode bugs survived a green local suite and were only found
+by using a real remote — a local bare repo cannot surface any of them.
+
 ## [0.3.2] - 2026-12-09
 
 Found by pointing `team sync` at a **real** remote for the first time. Everything before

@@ -255,6 +255,22 @@ body="$(cat "$RECEIPTS_HOME/ledger/db-pool.md")"
 contains "$body" "teammate approach" && contains "$body" "my later approach"
 check $? "union merge keeps BOTH sides of a concurrent append"
 
+# The normal way to JOIN an existing team ledger is `team init <url>` on your own
+# machine — which starts a fresh git history. Pulling then died with "refusing to
+# merge unrelated histories" and the joiner was stuck with rows that never left
+# their laptop. Found only against a real remote; reproducible here.
+( export RECEIPTS_HOME="$TMP/joiner"
+  mkdir -p "$RECEIPTS_HOME"
+  "$CLI" log --thread joining --approach a --outcome pass --evidence "joiner n=1" >/dev/null 2>&1
+  "$CLI" team init "$TMP/remote.git" >/dev/null 2>&1
+  "$CLI" team sync >/dev/null 2>&1 || exit 1
+  # kept its own thread AND received the team's
+  [ -f "$RECEIPTS_HOME/ledger/joining.md" ] && [ -f "$RECEIPTS_HOME/ledger/db-pool.md" ] )
+check $? "joining an existing ledger merges both histories, losing nothing"
+
+out="$("$CLI" team init "$TMP/remote.git" 2>&1)"
+contains "$out" "joining"; check $? "team init says the remote already has a ledger"
+
 # ------------------------------------------------- installer wires hooks itself
 printf -- '\n-- installer wires hooks additively (must never clobber)\n'
 if ! command -v jq >/dev/null 2>&1; then

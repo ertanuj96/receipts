@@ -8,7 +8,7 @@
 # Portable to macOS bash 3.2: no mapfile, no associative arrays.
 set -uo pipefail
 
-VERSION="0.3.2"
+VERSION="0.3.3"
 RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
 LEDGER="$RHOME/ledger"
 TOOLS="$RHOME/tools"
@@ -388,6 +388,12 @@ EOF
       printf 'receipts: shared ledger initialised in %s\n' "$RHOME"
       printf '  remote: %s\n  branch: %s\n  merge:  ledger/*.md merge=union (appends never conflict)\n' \
         "$url" "$(team_default_branch)"
+      # Say which of the two situations this is, because they feel different.
+      if ledger_git ls-remote --exit-code --heads origin "$(team_default_branch)" >/dev/null 2>&1; then
+        printf '  joining: that remote already has a ledger — sync will merge both sets of rows\n'
+      else
+        printf '  starting: that remote is empty — sync will publish your rows first\n'
+      fi
       printf '  next:   receipts team sync\n'
       ;;
     sync)
@@ -414,8 +420,16 @@ EOF
       # it anyway printed `fatal: couldn't find remote ref main` on a perfectly
       # normal first sync.
       if ledger_git ls-remote --exit-code --heads origin "$br" >/dev/null 2>&1; then
-        # merge, not rebase, so the union driver applies; --no-edit or it waits on $EDITOR
-        if out="$(ledger_git pull --no-rebase --no-edit -q origin "$br" 2>&1)"; then
+        # merge, not rebase, so the union driver applies; --no-edit or it waits on $EDITOR.
+        #
+        # --allow-unrelated-histories is REQUIRED, not a convenience: the normal way
+        # to join an existing team ledger is `team init <url>` on your own machine,
+        # which starts a fresh history. Pulling then dies with "refusing to merge
+        # unrelated histories" and the joiner is stuck. For an append-only ledger
+        # merged with `union`, combining two histories is exactly right — every row
+        # from both sides survives, which is the whole point.
+        if out="$(ledger_git pull --no-rebase --no-edit --allow-unrelated-histories \
+                    -q origin "$br" 2>&1)"; then
           printf 'receipts: merged origin/%s\n' "$br"
         else
           [ -n "$out" ] && printf '%s\n' "$out" >&2

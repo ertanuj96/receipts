@@ -63,6 +63,16 @@ does not pretend otherwise.
 **A bug fix needs a named regression assertion.** When something breaks, the test is named
 for the thing that broke, so the next person sees it was already found once.
 
+**Touching team mode? Run the real-remote test too.** CI uses a local bare repo, and three
+separate team-mode bugs survived a fully green local suite — including "joining an existing
+ledger is impossible". A local bare repo cannot surface them:
+
+```bash
+./tests/manual-real-remote.sh git@github.com:you/throwaway-ledger.git
+```
+
+Use a throwaway repo; it pushes synthetic rows to whatever you point it at.
+
 Tests must not touch your real `~/.receipts`, `~/.claude/settings.json`, or `~/.local/bin` —
 override `RECEIPTS_HOME`, `RECEIPTS_SETTINGS`, `RECEIPTS_BIN`, `RECEIPTS_SKILLDIR`.
 
