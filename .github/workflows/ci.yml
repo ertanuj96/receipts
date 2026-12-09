@@ -29,10 +29,10 @@ jobs:
           # printed for humans but do not fail CI, so the gate keeps meaning
           # something instead of being disabled the first time it nags.
           shellcheck -S style -x bin/receipts install.sh hooks/*.sh tests/*.sh \
-            examples/tools/*/*.sh || true
+            demo/*.sh examples/tools/*/*.sh || true
           echo "--- gating on errors only ---"
           shellcheck -S error -x bin/receipts install.sh hooks/*.sh tests/*.sh \
-            examples/tools/*/*.sh
+            demo/*.sh examples/tools/*/*.sh
 
   tests:
     name: tests (${{ matrix.os }})

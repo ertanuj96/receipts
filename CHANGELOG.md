@@ -10,6 +10,34 @@ project is `0.x` the interfaces may still move.
 > could hang indefinitely or silently do nothing. Publishing them as releases would tell
 > people a broken build was safe to install.
 
+## [Unreleased]
+
+### Added
+- **A demo clip on the README** — the agent re-running a known dead end and `receipts log`
+  catching it, with the earlier row's date, evidence and the words that differ. Nothing is
+  staged: it is generated from [`demo/demo.sh`](demo/demo.sh) by
+  [`demo/make-svg.sh`](demo/make-svg.sh), which runs the real CLI and renders whatever it
+  printed. Regenerate it and compare.
+- The clip is an animated SVG built with **awk only** — no npm install, no terminal-session
+  capture — so regenerating it cannot pull in a package nobody read, and it renders inline
+  on GitHub with no external host. It carries a `prefers-reduced-motion` fallback that shows
+  the full transcript at once, because a renderer that parses the animation but never
+  advances its clock would otherwise display an empty terminal.
+- `demo/demo.txt`, the plain transcript the clip is rendered from — readable in a PR diff,
+  which an image is not.
+- **Three tests so the clip cannot become a lie.** A fresh run of `demo/demo.sh` must still
+  match the committed transcript (dates normalised), the transcript must contain the warning
+  it advertises, and the SVG must carry the reduced-motion fallback. Verified to fail on
+  drift, not just to pass.
+
+### Changed
+- ADR 0014 now carries the **measured** real-data rates: 530 rows imported from a production
+  knowledge base, 100% self-recognition through the real CLI (80 sampled), and **3 of 2,000
+  unrelated real pairs flagged — 0.15%**, none above 90% match. The earlier estimate written
+  before the probe ran said 3.05%; it was wrong by 20×, in the pessimistic direction.
+- CI shellcheck now covers `demo/*.sh`.
+- Test suite: 101 → 104 assertions.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

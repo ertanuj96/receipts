@@ -14,11 +14,22 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
-  <a href="#the-three-things">What it does</a> ·
+  <a href="#the-four-things">What it does</a> ·
   <a href="#why-not-just-a-memory-tool">Why not a memory tool</a> ·
   <a href="docs/adr/">Decisions</a> ·
   <a href="ROADMAP.md">Roadmap</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+<p align="center">
+  <img src="demo/demo.svg" width="760"
+       alt="Terminal: a session logs that pool size 64 failed with p99 1.9s to 3.4s and 12% timeouts. Context is cleared. A new session logs 'raise the pool to 64' — and receipts prints REPEAT, showing the earlier failed row, its evidence, and which words differ, then records the new row anyway.">
+</p>
+
+<p align="center">
+  <sub>Nobody ran a search. It noticed anyway — and still wrote the row down.<br>
+  That clip is generated from <a href="demo/demo.sh"><code>demo/demo.sh</code></a> by
+  <a href="demo/make-svg.sh"><code>demo/make-svg.sh</code></a>: real CLI output, regenerate it yourself.</sub>
 </p>
 
 ---
