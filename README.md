@@ -40,7 +40,7 @@ disproving is, to the next session, an exciting new idea.
 Memory tools fix **recall** — they remember facts about your repo. Not one of them remembers
 **what you tried and what happened.** That's a different thing, and it's the expensive one.
 
-## The three things
+## The four things
 
 ### 1. A pass/fail outcome ledger
 
@@ -52,17 +52,59 @@ Every non-trivial attempt is a row, not a vibe:
 
 ```console
 $ receipts search "pool size"
+  db-pool                - [FAIL] 2026-12-09 · pool size 64 — p99 1.9s -> 3.4s, 12% timeouts · by: dev · tags: perf,db
 
-  db-pool   FAIL  2026-11-03
-    approach:  pool size 64
-    evidence:  p99 1.9s -> 3.4s, 12% timeouts
-
-  1 prior attempt. You already paid for this one.
+You already tried this: 1 prior attempt(s). Read the evidence before re-running.
 ```
 
 `evidence` is the point. **The number or the log line** — never "it didn't work well."
 
-### 2. A runnable tool library
+### 2. It tells you *before* you re-pay, and again if you didn't ask
+
+`search` needs a keyword you thought to try. `check` takes what you're about to do:
+
+```console
+$ receipts check "raise the connection pool to 64"
+receipts: 1 prior attempt(s) look like this:
+
+  [FAIL] 2026-12-09  66% match  (thread: db-pool)
+    pool size 64
+    evidence: p99 1.9s -> 3.4s, 12% timeouts
+    differs:  that row: size  |  yours: connection raise
+
+This FAILED before. Read the evidence above before spending time on it again.
+$ echo $?
+3
+```
+
+And if nobody remembered to ask, **logging the outcome says so anyway** — which is the one
+moment an agent definitely touches the ledger:
+
+```console
+$ receipts log --thread db-pool --approach "bump the pool to 64" --outcome fail --evidence "p99 3.4s, same 12% timeouts"
+
+receipts: REPEAT — the ledger already has this approach:
+  [FAIL] 2026-12-09  66% match  (thread: db-pool)
+    pool size 64
+    evidence: p99 1.9s -> 3.4s, 12% timeouts
+    differs:  that row: size  |  yours: bump
+  -> you just re-paid for a known dead end.
+     Next time: receipts check "bump the pool to 64"
+
+receipts: recorded in ~/.receipts/ledger/db-pool.md
+  - [FAIL] 2026-12-09 · bump the pool to 64 — p99 3.4s, same 12% timeouts · by: dev
+```
+
+Note that **the row is still written.** The warning goes to stderr and nothing is refused —
+a ledger that rejects evidence to enforce a heuristic has its priorities backwards, and the
+second data point is what proves a result reproduces.
+
+Matching is lexical, with a numeric guard so `pool size 8` isn't read as a repeat of
+`pool size 64`. The `differs:` line exists because no threshold can separate "same thing,
+reworded" from "same area, different variable" — both score 67%. So it prints the difference
+instead of pretending to know. ([ADR 0014](docs/adr/0014-repeat-detection-is-lexical-and-advisory.md))
+
+### 3. A runnable tool library
 
 The probes, audits and one-off harnesses your agent writes get registered with what they're
 for, how to run them, and **what they actually returned when they ran.** Next time it searches
@@ -75,7 +117,7 @@ $ receipts tool search "duplicate"
     returned:  4,812 dupes in orders (2026-11-03)
 ```
 
-### 3. Enforcement — the part nobody else does
+### 4. Enforcement — the part nobody else does
 
 A Stop-hook gate: the agent **cannot call it done** while a substantive attempt is unlogged or
 a new script is unregistered. Memory you have to *remember* to write is memory you don't have.
@@ -125,6 +167,10 @@ export RECEIPTS_ENFORCE=1
 
 ```bash
 receipts log --thread db-pool --approach "pool size 64" --outcome fail --evidence "p99 1.9s -> 3.4s, 12% timeouts"
+```
+
+```bash
+receipts check "raise the connection pool to 64"
 ```
 
 ```bash
@@ -206,6 +252,43 @@ Two details that matter:
 
 Rows carry `by: <author>`, so `team status` shows who's actually contributing knowledge.
 Machine-local runtime state (`state/`) is gitignored and never syncs.
+
+## Where your data goes
+
+Short version: **nowhere, until you name the destination yourself.** If you're evaluating
+this for a closed-source team, these are the properties that matter — each one is pinned by
+a test in `tests/run-tests.sh`, so it cannot regress quietly:
+
+| | |
+|---|---|
+| Default storage | `~/.receipts` — plain markdown on your disk. Not a git repo until you make it one. |
+| Network calls when you `log`, `check`, `search`, `resume`, `import` | **none** |
+| Hardcoded hostnames or URLs anywhere in the shipped code | **none** |
+| Telemetry, analytics, crash reporting, update checks | **none — there is no code to send any** |
+| Network-capable binaries invoked | `git` only, and only ever as `git -C ~/.receipts` |
+| `receipts team init` with no URL | refuses, exit 2 — there is **no default remote to fall back to** |
+| `receipts team sync` before you've set one | refuses, exit 2 |
+
+So a private team's ledger syncs to **the remote that team typed** — their GitHub
+Enterprise, their self-hosted GitLab, their Bitbucket, a bare repo on an internal
+box. This repo has no part in it and never sees it. Updating the tool (`git pull` in your
+clone of *this* repo) and syncing your ledger (`receipts team sync`, inside `~/.receipts`)
+are two different directories with two different remotes; they never touch.
+
+Verify it yourself rather than taking the table's word for it:
+
+```bash
+grep -rE 'https?://|curl|wget|nc |ssh ' bin/ hooks/ install.sh   # expect: no matches
+```
+
+Two limits worth stating plainly, because they're yours to manage and not something the
+tool can decide for you:
+
+- **The ledger is plaintext in a git repo.** Anyone who can read that repo reads every
+  piece of evidence in it. Scope its access the way you'd scope an internal wiki.
+- **Redaction is pattern-based**, so it catches the common credential shapes (see
+  [Secrets](#secrets)) but cannot know your organisation's bespoke token format. If you
+  have one, add it to your own pre-commit scanning on the ledger repo.
 
 ## Secrets
 

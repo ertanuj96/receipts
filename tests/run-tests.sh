@@ -354,6 +354,97 @@ printf 'leaky.md\n' > "$SG/.gitignore"
 out="$(cd "$SG" && SCRUB_TERMS="ACME_INTERNAL_CODENAME" ./tests/scrub-check.sh 2>&1)"; rc=$?
 [ "$rc" = "0" ]; check $? "a gitignored file is correctly NOT treated as a leak"
 
+# --------------------------------------------------- no phone-home, ever
+# A closed-source team has to be able to prove where its ledger goes before it
+# will put one sentence of internal evidence in it. "Trust the README" is not an
+# answer, so the guarantee is asserted here: no hardcoded destination, no
+# network-capable binary other than git, and no default remote to fall back to.
+printf -- '\n-- nothing leaves the machine unless you name the destination\n'
+SRC_FILES="$HERE/bin/receipts $HERE/install.sh $HERE/hooks/stop-gate.sh $HERE/hooks/session-start-recall.sh"
+
+hits="$(grep -ohE 'https?://[A-Za-z0-9._/-]+' $SRC_FILES 2>/dev/null | sort -u || true)"
+[ -z "$hits" ]; check $? "no hardcoded URL in any shipped script" "found: $hits"
+
+hits="$(grep -ohE '\b(curl|wget|nc|netcat|telnet|scp|rsync|ssh)\b' $SRC_FILES 2>/dev/null | sort -u || true)"
+[ -z "$hits" ]; check $? "no network binary is ever invoked (git is the only one, via -C \$RECEIPTS_HOME)" "found: $hits"
+
+out="$("$CLI" team init 2>&1)"; rc=$?
+[ "$rc" = "2" ] && contains "$out" "need a git remote URL"
+check $? "team init refuses rather than defaulting to some remote of its own"
+
+# A fresh home, so this asserts the real pre-init state rather than the shared one.
+VHOME="$TMP/virgin"
+out="$(RECEIPTS_HOME="$VHOME" "$CLI" team sync 2>&1)"; rc=$?
+[ "$rc" = "2" ] && contains "$out" "not a shared ledger yet"
+check $? "team sync refuses before a remote is named"
+
+RECEIPTS_HOME="$VHOME" "$CLI" log --thread solo --approach "local only" --outcome pass \
+  --evidence "no remote involved" >/dev/null 2>&1
+[ ! -d "$VHOME/.git" ]; check $? "logging does not quietly turn the ledger into a git repo"
+
+# ------------------------------------------------------------ repeat detection
+# Order matters here: several of these assert "quiet", which only means anything
+# while the ledger holds exactly the rows this block put there. The PASS row for
+# the zeppelin thread is logged LAST on purpose — add it earlier and every
+# following check becomes "Mixed" and passes for the wrong reason.
+printf -- '\n-- repeat detection\n'
+Z="zeppelin ballast valve 12"
+out="$("$CLI" check "$Z" 2>&1)"; rc=$?
+[ "$rc" = "0" ] && contains "$out" "new ground"; check $? "check says new ground before anything is logged"
+
+"$CLI" log --thread dup-probe --approach "$Z" --outcome fail \
+  --evidence "lift dropped 40% in 3 runs" >/dev/null 2>&1
+
+out="$("$CLI" check "$Z" 2>&1)"; rc=$?
+[ "$rc" = "3" ] && contains "$out" "FAILED before"; check $? "check exits 3 on an exact repeat of a failed approach"
+
+out="$("$CLI" check "adjust the zeppelin ballast valve" 2>&1)"; rc=$?
+[ "$rc" = "3" ]; check $? "check flags a reworded repeat, not just an identical string"
+
+contains "$out" "differs:"; check $? "a partial match prints which words differ"
+
+out="$(RECEIPTS_DUP_THRESHOLD=101 "$CLI" check "adjust the zeppelin ballast valve" 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "RECEIPTS_DUP_THRESHOLD raises the bar"
+
+# The number usually IS the experiment. Scoring "valve 40" as a repeat of
+# "valve 12" would flag every step of a sweep as a duplicate of the last one,
+# which is how a gate earns itself a --no-verify.
+out="$("$CLI" check "zeppelin ballast valve 40" 2>&1)"; rc=$?
+[ "$rc" = "0" ] && contains "$out" "new ground"; check $? "a different number is a different experiment, not a repeat"
+
+out="$("$CLI" check "zeppelin hangar doors" 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "one word in common is a coincidence, not a repeat"
+
+out="$("$CLI" check "the a an of to" 2>&1)"; rc=$?
+[ "$rc" = "0" ]; check $? "an approach of nothing but stopwords matches nothing"
+
+out="$("$CLI" check 2>&1)"; rc=$?
+[ "$rc" = "2" ]; check $? "check with no approach exits 2"
+
+# The whole point: this fires without anyone remembering to search first.
+err="$("$CLI" log --thread dup-probe --approach "$Z" --outcome fail \
+  --evidence "same 40% drop, 2 runs" 2>&1 >/dev/null)"
+contains "$err" "REPEAT"; check $? "log warns by itself when the approach was already tried"
+contains "$err" "re-paid for a known dead end"; check $? "the log warning names what it cost"
+
+sout="$("$CLI" log --thread dup-probe --approach "$Z" --outcome fail \
+  --evidence "third run, 40% again" 2>/dev/null)"
+contains "$sout" "recorded in" && ! contains "$sout" "REPEAT"
+check $? "the warning goes to stderr and never pollutes stdout"
+
+n="$(grep -c "$Z" "$RECEIPTS_HOME/ledger/dup-probe.md" 2>/dev/null)"; n="${n:-0}"
+[ "$n" = "3" ]; check $? "a flagged repeat is still recorded — evidence is never refused"
+
+err="$("$CLI" log --thread dup-probe --approach "$Z" --outcome pass \
+  --evidence "lift held 6h after the seal fix" 2>&1 >/dev/null)"
+contains "$err" "failed then and passes now"
+check $? "a pass over a prior fail reads as a change, not a dead end"
+
+"$CLI" log --thread dup-probe --approach "helium purity 99 sensor" --outcome pass \
+  --evidence "lift held for 6h, 0 drift" >/dev/null 2>&1
+out="$("$CLI" check "helium purity 99 sensor" 2>&1)"; rc=$?
+[ "$rc" = "0" ] && contains "$out" "already WORKED"; check $? "check says reuse it when the match already passed"
+
 # ---------------------------------------------------------------------- doctor
 printf -- '\n-- doctor\n'
 out="$("$CLI" doctor 2>&1)"

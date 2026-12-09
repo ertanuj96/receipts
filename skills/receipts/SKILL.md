@@ -27,6 +27,28 @@ Search by **capability**, not by name — "cert pinning", "pool size", "root cau
 For a broad scan, hand the search to a subagent so only the relevant rows come back into
 the main context.
 
+### The pre-flight, right before you run something costly
+
+`search` needs a keyword you thought to try. `check` takes the thing you are **about to do**
+and answers whether it has already been settled:
+
+```bash
+receipts check "raise the connection pool to 64"
+```
+
+- **exit 3** — this already failed. Read the evidence it prints before spending any time.
+  Not a prohibition: if you think the result is stale, say what changed since that date and
+  re-test deliberately. But do not re-run it blind.
+- **exit 0, "already WORKED"** — reuse that result.
+- **exit 0, "new ground"** — go ahead.
+
+A partial match prints a `differs:` line naming the words that separate the two. Matching is
+lexical, so read that line: "same area, different variable" and "same thing, reworded" score
+alike, and only you can tell them apart.
+
+If you skip this, `receipts log` will tell you afterwards — which is the expensive way to
+find out.
+
 ## Rule 2 — log the outcome (at every milestone)
 
 Log when you hit any of: a **milestone**, a **root cause**, a **ruled-out dead end**, or a
