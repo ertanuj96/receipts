@@ -8,7 +8,7 @@
 # Portable to macOS bash 3.2: no mapfile, no associative arrays.
 set -uo pipefail
 
-VERSION="0.3.3"
+VERSION="0.4.0"
 RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
 LEDGER="$RHOME/ledger"
 TOOLS="$RHOME/tools"
@@ -106,6 +106,141 @@ append_row() {  # append_row <file> <outcome> <approach> <evidence> <tags>
   printf '%s' "$row"
 }
 
+# ------------------------------------------------------- repeat detection
+# "Has this been tried?" answered by lexical overlap only — a normalised word
+# set and a Dice coefficient. No model, no embeddings, no network: the ledger
+# has to work offline, in bash 3.2, on a locked-down box. See docs/adr/0014.
+#
+# Tuning is deliberately asymmetric. A false flag costs a human two seconds —
+# the prior row is printed verbatim, so a mismatch is obvious at a glance. A
+# miss costs the whole re-run the tool exists to prevent. So this leans toward
+# flagging, with one exception that keeps it from crying wolf (nums_conflict).
+
+DUP_MIN="${RECEIPTS_DUP_THRESHOLD:-65}"
+# A single word in common is a coincidence, not a repeat. Two is a signal.
+DUP_MIN_SHARED="${RECEIPTS_DUP_MIN_SHARED:-2}"
+
+# Words that carry no information about WHICH approach this was.
+DUP_STOPWORDS='the|a|an|and|or|but|if|then|than|to|of|in|on|at|by|for|with|from|as|is|are|was|were|be|been|being|it|its|this|that|these|those|we|i|my|our|try|tried|trying|again|instead|just|also|very|via|use|used|using|set|setting|run|ran|running|test|tested|testing|check|checked|make|made|do|did|does|done|not|no|new|old|more|less|up|down|out|off|over|all|any|some|so|too'
+
+tokens_of() {  # tokens_of "<text>" -> one normalised token per line, sorted -u
+  printf '%s' "${1:-}" \
+    | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/[^a-z0-9]+/ /g' \
+    | tr ' ' '\n' \
+    | sed -E '/^$/d' \
+    | grep -vxE "$DUP_STOPWORDS" \
+    | sort -u
+}
+
+# Overlap coefficient: how much of the SHORTER description is shared. Chosen
+# over Dice/Jaccard because the same attempt gets written at wildly different
+# lengths by different sessions — "pool size 64" and "increase the connection
+# pool to 64" are one experiment, and the length-penalising metrics score that
+# pair at 57%, under any threshold low enough to stay quiet elsewhere.
+# The DUP_MIN_SHARED floor is what stops this from over-matching short text:
+# without it a one-word query scores 100% against everything containing it.
+overlap_pct() {  # overlap_pct <tokensA> <tokensB> -> 0..100
+  i="$(comm -12 "$1" "$2" | wc -l | tr -d '[:space:]')"; i="${i:-0}"
+  a="$(wc -l < "$1" | tr -d '[:space:]')"; a="${a:-0}"
+  b="$(wc -l < "$2" | tr -d '[:space:]')"; b="${b:-0}"
+  m="$a"; [ "$b" -lt "$m" ] && m="$b"
+  [ "$m" -gt 0 ] || { printf '0'; return; }
+  [ "$i" -ge "$DUP_MIN_SHARED" ] || { printf '0'; return; }
+  printf '%s' $(( i * 100 / m ))
+}
+
+# Two attempts that differ only in a number are DIFFERENT experiments — very
+# often the number IS the experiment ("pool size 64" vs "pool size 8", "chrome
+# 148" vs "chrome 149"). Word overlap alone scores those as near-identical and
+# would flag every sweep step as a repeat of the last one, which is exactly how
+# a gate earns itself a --no-verify. So: if both sides carry numbers and share
+# none, they are not the same attempt.
+nums_conflict() {  # 0 = they conflict (treat as different attempts)
+  grep -xE '[0-9]+' "$1" > "$DUP_NA" 2>/dev/null || true
+  grep -xE '[0-9]+' "$2" > "$DUP_NB" 2>/dev/null || true
+  [ -s "$DUP_NA" ] && [ -s "$DUP_NB" ] || return 1
+  [ -z "$(comm -12 "$DUP_NA" "$DUP_NB")" ]
+}
+
+# dup_scan "<approach>" [min_pct] -> pct|OUTCOME|date|thread|approach|evidence
+dup_scan() {
+  dq="$1"; dmin="${2:-$DUP_MIN}"
+  DUP_Q="$(mktemp)"; DUP_R="$(mktemp)"; DUP_NA="$(mktemp)"; DUP_NB="$(mktemp)"
+  tokens_of "$dq" > "$DUP_Q"
+  # An approach made only of stopwords has nothing to compare on.
+  if [ ! -s "$DUP_Q" ]; then rm -f "$DUP_Q" "$DUP_R" "$DUP_NA" "$DUP_NB"; return 0; fi
+  for df in "$LEDGER"/*.md; do
+    [ -f "$df" ] || continue
+    dth="$(basename "$df" .md)"
+    # Cheap pre-filter: a row cannot clear the threshold without sharing at
+    # least one content word, and grep settles that in one pass over the file.
+    while IFS= read -r dline; do
+      case "$dline" in '- ['*) : ;; *) continue ;; esac
+      dout="$(printf '%s' "$dline" | sed -E 's/^- \[([A-Z]+)\].*/\1/')"
+      ddt="$(printf '%s' "$dline"  | sed -E 's/^- \[[A-Z]+\] ([0-9][0-9-]*) .*/\1/')"
+      drest="${dline#*· }"
+      dap="${drest%% — *}"
+      dev="${drest#* — }"; dev="${dev%% · by: *}"; dev="${dev%% · tags: *}"
+      tokens_of "$dap" > "$DUP_R"
+      [ -s "$DUP_R" ] || continue
+      nums_conflict "$DUP_Q" "$DUP_R" && continue
+      dp="$(overlap_pct "$DUP_Q" "$DUP_R")"
+      [ "$dp" -ge "$dmin" ] || continue
+      # What words set these two apart. A bag of words cannot tell "reworded
+      # repeat" from "same area, different variable" — both land near 67% — so
+      # rather than pretend a threshold can, print the difference and let the
+      # reader settle it in one glance.
+      dthen="$(comm -13 "$DUP_Q" "$DUP_R" | tr '\n' ' ')"; dthen="${dthen%% }"
+      dnow="$(comm -23 "$DUP_Q" "$DUP_R" | tr '\n' ' ')";  dnow="${dnow%% }"
+      printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$dp" "$dout" "$ddt" "$dth" "$dap" "$dev" "$dthen" "$dnow"
+    done < <(grep -iF -f "$DUP_Q" "$df" 2>/dev/null | grep '^- \[' || true)
+  done
+  rm -f "$DUP_Q" "$DUP_R" "$DUP_NA" "$DUP_NB"
+}
+
+print_matches() {  # print_matches <stream> <indent>
+  printf '%s\n' "$1" | while IFS='|' read -r p out dt th ap ev wthen wnow; do
+    [ -n "${p:-}" ] || continue
+    printf '%s[%s] %s  %s%% match  (thread: %s)\n' "$2" "$out" "$dt" "$p" "$th"
+    printf '%s  %s\n' "$2" "$ap"
+    printf '%s  evidence: %s\n' "$2" "$ev"
+    if [ -n "${wthen:-}" ] || [ -n "${wnow:-}" ]; then
+      printf '%s  differs:  that row: %s  |  yours: %s\n' "$2" "${wthen:-(nothing)}" "${wnow:-(nothing)}"
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------- check
+# The pre-flight. Ask BEFORE spending the time, not after.
+#   exit 0 = new ground, or it already worked (reuse it)
+#   exit 3 = it already failed — read the evidence first
+cmd_check() {
+  [ $# -gt 0 ] || die 'check: need an approach — receipts check "<what you are about to try>"'
+  ensure; q="$*"
+  res="$(dup_scan "$q" | sort -t'|' -k1,1nr)"
+  if [ -z "$res" ]; then
+    printf 'receipts: nothing in the ledger resembles that — new ground.\n'
+    return 0
+  fi
+  n="$(printf '%s\n' "$res" | wc -l | tr -d '[:space:]')"
+  nf="$(printf '%s\n' "$res" | grep -c '^[0-9]*|FAIL|' | tr -d '[:space:]')"; nf="${nf:-0}"
+  np="$(printf '%s\n' "$res" | grep -c '^[0-9]*|PASS|' | tr -d '[:space:]')"; np="${np:-0}"
+  printf 'receipts: %s prior attempt(s) look like this:\n\n' "$n"
+  print_matches "$res" '  '
+  printf '\n'
+  if [ "$nf" -gt 0 ] && [ "$np" -eq 0 ]; then
+    printf 'This FAILED before. Read the evidence above before spending time on it again.\n'
+    return 3
+  fi
+  if [ "$nf" -gt 0 ]; then
+    printf 'Mixed: %s failed, %s passed. The difference between those rows is the thing to read.\n' "$nf" "$np"
+    return 0
+  fi
+  printf 'This already WORKED (%s pass row(s)). Reuse it rather than rebuilding it.\n' "$np"
+  return 0
+}
+
 # ------------------------------------------------------------------------ log
 cmd_log() {
   thread=""; approach=""; outcome=""; evidence=""; tags=""
@@ -129,6 +264,31 @@ cmd_log() {
   [ -f "$f" ] || scaffold_thread "$f" "$thread"
 
   approach="$(redact "$approach")"; evidence="$(redact "$evidence")"; tags="$(redact "$tags")"
+
+  # The backstop. `receipts check` only fires if somebody remembers to ask; this
+  # fires every time, because logging is the one moment an agent definitely
+  # touches the ledger. Scanned BEFORE the append, so the new row can't match
+  # itself. It never blocks and never alters the row — evidence is never refused
+  # (ADR 0002) — the repeat is simply said out loud, to stderr.
+  dups="$(dup_scan "$approach" | sort -t'|' -k1,1nr | head -3)"
+  if [ -n "$dups" ]; then
+    nfail="$(printf '%s\n' "$dups" | grep -c '^[0-9]*|FAIL|' | tr -d '[:space:]')"; nfail="${nfail:-0}"
+    {
+      printf '\nreceipts: REPEAT — the ledger already has this approach:\n'
+      print_matches "$dups" '  '
+      if [ "$nfail" -gt 0 ] && [ "$outcome" = "pass" ]; then
+        printf '  -> it failed then and passes now. Something changed; the row you are\n'
+        printf '     writing should say what, or the next reader learns nothing.\n'
+      elif [ "$nfail" -gt 0 ]; then
+        printf '  -> you just re-paid for a known dead end.\n'
+        printf '     Next time: receipts check "%s"\n' "$approach"
+      else
+        printf '  -> this was already proven. Reuse that result instead of re-deriving it.\n'
+      fi
+      printf '\n'
+    } >&2
+  fi
+
   row="$(append_row "$f" "$outcome" "$approach" "$evidence" "$tags")"
   touch "$STATE/logged.$(session_id)"
   printf 'receipts: recorded in %s\n  %s\n' "$f" "$row"
@@ -567,6 +727,7 @@ usage() {
 receipts — your coding agent has to show its receipts.
 
   receipts log --thread <t> --approach "..." --outcome pass|fail --evidence "..." [--tags a,b]
+  receipts check "<approach>"             BEFORE you run it: has this been tried? (exit 3 = it failed)
   receipts search <query>                 what was already tried, and what happened
   receipts list                           all threads, with pass/fail counts
   receipts thread <slug> [--section "H"]  one thread, or just one section of it
@@ -592,6 +753,7 @@ EOF
 
 case "${1:-}" in
   log)    shift; cmd_log "$@" ;;
+  check)  shift; cmd_check "$@" ;;
   search) shift; cmd_search "$@" ;;
   list)   shift; cmd_list "$@" ;;
   thread) shift; cmd_thread "$@" ;;

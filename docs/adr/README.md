@@ -25,6 +25,8 @@ an unrecorded dead end gets walked into again.
 | [0011](0011-scrub-terms-supplied-out-of-band.md) | Private-origin scrub terms are never hardcoded | Accepted |
 | [0012](0012-publishability-scans-tracked-files-only.md) | Publishability checks scan everything that *would* be published | Accepted (amended) |
 | [0013](0013-ledger-git-calls-carry-identity-and-never-open-an-editor.md) | Ledger git calls carry an identity and never open an editor | Accepted |
+| [0014](0014-repeat-detection-is-lexical-and-advisory.md) | Repeat detection is lexical, and advises rather than blocks | Accepted |
+| [0015](0015-ledger-is-local-first-and-sharing-is-opt-in.md) | The ledger is local-first; sharing is opt-in to a remote you name | Accepted |
 
 ## Writing a new one
 

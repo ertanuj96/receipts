@@ -10,6 +10,38 @@ project is `0.x` the interfaces may still move.
 > could hang indefinitely or silently do nothing. Publishing them as releases would tell
 > people a broken build was safe to install.
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- **`receipts check "<approach>"` — ask before you spend the time.** Answers whether this
+  has been tried, prints the prior row with its date and evidence, and exits `3` when the
+  match already failed. Exit `0` for new ground, or when the match already *passed* — in
+  which case it says to reuse that result rather than rebuild it.
+- **`receipts log` now notices a repeat on its own.** Until now the ledger would tell you an
+  approach had already failed only if you remembered to search for it — so the one moment an
+  agent reliably touches the ledger was the one moment it was never told. `log` scans before
+  appending and prints the prior attempt to **stderr**. It never blocks and never changes the
+  row: the repeat is recorded like any other outcome, because evidence is never refused
+  (ADR 0002). Logging a *pass* over a prior *fail* is reported differently — as a change
+  worth explaining, not a dead end.
+- Matching is lexical: content-word overlap coefficient, default 65%, with a two-shared-word
+  floor and a numeric guard so `pool size 8` is not read as a repeat of `pool size 64`.
+  Tunable via `RECEIPTS_DUP_THRESHOLD` and `RECEIPTS_DUP_MIN_SHARED`. A partial match prints
+  a `differs:` line naming the words that set the two rows apart, so a wrong flag is
+  dismissed at a glance. See [ADR 0014](docs/adr/0014-repeat-detection-is-lexical-and-advisory.md)
+  — including the pair of cases that *no* threshold can separate.
+- **`Where your data goes` in the README, and five tests that pin it.** A closed-source team
+  has to be able to prove where its evidence goes before writing any down. The guarantees:
+  the ledger is plain local files until `team init` makes it a git repo; `log`/`check`/
+  `search`/`import` make no network call; there is no hardcoded URL anywhere in the shipped
+  code and **no default remote to fall back to** — `team init` with no URL refuses with exit
+  2; `git` is the only network-capable binary invoked, always as `git -C $RECEIPTS_HOME`;
+  there is no telemetry or update check. Asserted in the suite rather than promised in prose.
+  See [ADR 0015](docs/adr/0015-ledger-is-local-first-and-sharing-is-opt-in.md).
+
+### Changed
+- Test suite: 81 → 101 assertions.
+
 ## [0.3.3] - 2026-12-09
 
 ### Fixed
