@@ -220,7 +220,18 @@ grep -q 'merge=union' "$RECEIPTS_HOME/.gitattributes"; check $? ".gitattributes 
 grep -q '^state/' "$RECEIPTS_HOME/.gitignore";          check $? "machine-local state is gitignored"
 
 out="$("$CLI" team sync 2>&1)"
-contains "$out" "synced with origin"; check $? "team sync pushes to the remote"
+contains "$out" "pushed to origin"; check $? "team sync pushes to the remote"
+contains "$out" "first sync"; check $? "an empty remote is reported, not an error"
+
+# A sync that cannot reach its remote must FAIL LOUDLY. The first version printed
+# "synced with origin/main" and exited 0 even when the push had failed — found by
+# pointing it at a real remote for the first time.
+( export RECEIPTS_HOME="$TMP/badremote"; mkdir -p "$RECEIPTS_HOME"
+  "$CLI" log --thread x --approach a --outcome pass --evidence "n=1" >/dev/null 2>&1
+  "$CLI" team init "$TMP/does-not-exist.git" >/dev/null 2>&1
+  out="$("$CLI" team sync 2>&1)"; rc=$?
+  [ "$rc" != "0" ] && printf '%s' "$out" | grep -qF "PUSH FAILED" )
+check $? "a sync that cannot reach its remote fails loudly, not silently"
 
 out="$("$CLI" team status 2>&1)"
 contains "$out" "shared ledger" && contains "$out" "Test Runner"; check $? "team status shows the remote and authors"

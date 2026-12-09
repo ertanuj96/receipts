@@ -10,6 +10,27 @@ project is `0.x` the interfaces may still move.
 > could hang indefinitely or silently do nothing. Publishing them as releases would tell
 > people a broken build was safe to install.
 
+## [0.3.2] - 2026-12-09
+
+Found by pointing `team sync` at a **real** remote for the first time. Everything before
+this was verified against a local bare repo, which hid both of these.
+
+### Fixed
+- **`team sync` claimed success it had not verified.** It printed
+  `synced with origin/main` and exited 0 regardless of whether the pull or the push had
+  actually worked — so a failed push looked identical to a successful one, and your rows sat
+  unshared while the tool told you they were shared. For a tool whose entire premise is
+  *evidence, not claims*, this was the one lie it must never tell. Each step is now reported
+  separately (`committed` / `merged` / `pushed`), and a failed push exits non-zero with
+  "your rows are committed locally but NOT shared".
+- **A first sync to an empty remote printed `fatal: couldn't find remote ref main`.** An
+  empty remote has no branch to merge, which is normal, not an error. It now reports
+  `remote has no main yet — first sync` and proceeds to push.
+
+### Verified against a real private GitHub remote
+Rows reached the remote with correct `by:` attribution, machine-local `state/` did **not**
+sync, `ledger/*.md merge=union` travelled with the clone, and the clone landed on `main`.
+
 ## [0.3.1] - 2026-12-09
 
 ### Fixed

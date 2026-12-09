@@ -8,7 +8,7 @@
 # Portable to macOS bash 3.2: no mapfile, no associative arrays.
 set -uo pipefail
 
-VERSION="0.3.1"
+VERSION="0.3.2"
 RHOME="${RECEIPTS_HOME:-$HOME/.receipts}"
 LEDGER="$RHOME/ledger"
 TOOLS="$RHOME/tools"
@@ -398,20 +398,41 @@ EOF
         '') die "team sync: detached HEAD; checkout the default branch first" ;;
         *) printf 'receipts: WARNING on branch "%s" — a ledger belongs on the default branch, or teammates cannot see it.\n' "$br" >&2 ;;
       esac
-      git -C "$RHOME" add -A >/dev/null 2>&1
-      if ! git -C "$RHOME" diff --cached --quiet 2>/dev/null; then
-        ledger_commit -q -m "receipts: $(author) $(today)"
+      ledger_git add -A >/dev/null 2>&1
+      if ! ledger_git diff --cached --quiet 2>/dev/null; then
+        ledger_commit -q -m "receipts: $(author) $(today)" \
+          || die "team sync: commit failed; nothing was shared"
         printf 'receipts: committed local rows\n'
       else
-        printf 'receipts: nothing local to commit\n'
+        printf 'receipts: nothing new to commit\n'
       fi
-      # merge (not rebase) so the union driver applies; --no-edit or it waits on $EDITOR
-      if git -C "$RHOME" remote get-url origin >/dev/null 2>&1; then
-        ledger_git pull --no-rebase --no-edit -q origin "$br" 2>&1 | tail -2
-        ledger_git push -q origin "$br" 2>&1 | tail -2
-        printf 'receipts: synced with origin/%s\n' "$br"
+
+      ledger_git remote get-url origin >/dev/null 2>&1 \
+        || die "team sync: no origin remote set — run: receipts team init <git-url>"
+
+      # An EMPTY remote has no branch to merge, and that is not an error. Pulling
+      # it anyway printed `fatal: couldn't find remote ref main` on a perfectly
+      # normal first sync.
+      if ledger_git ls-remote --exit-code --heads origin "$br" >/dev/null 2>&1; then
+        # merge, not rebase, so the union driver applies; --no-edit or it waits on $EDITOR
+        if out="$(ledger_git pull --no-rebase --no-edit -q origin "$br" 2>&1)"; then
+          printf 'receipts: merged origin/%s\n' "$br"
+        else
+          [ -n "$out" ] && printf '%s\n' "$out" >&2
+          die "team sync: pull failed — nothing was pushed, your rows are still local"
+        fi
       else
-        printf 'receipts: no origin remote set\n' >&2
+        printf 'receipts: remote has no %s yet — first sync\n' "$br"
+      fi
+
+      # Report what actually happened. The previous version printed "synced"
+      # unconditionally, so a failed push looked like success — the one lie this
+      # tool must never tell.
+      if out="$(ledger_git push -q origin "$br" 2>&1)"; then
+        printf 'receipts: pushed to origin/%s\n' "$br"
+      else
+        [ -n "$out" ] && printf '%s\n' "$out" >&2
+        die "team sync: PUSH FAILED — your rows are committed locally but NOT shared"
       fi
       ;;
     status)
